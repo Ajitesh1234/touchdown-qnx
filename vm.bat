@@ -2,7 +2,8 @@
 rem Boots the QNX 8.0 x86_64 VM in QEMU (software emulation, no hypervisor).
 rem Usage: vm.bat            normal boot
 rem        vm.bat icount     deterministic virtual clock; runs FAST when idle
-rem        vm.bat paced      virtual clock kept near real time (for live demos)
+rem        vm.bat paced      EXPERIMENTAL, not used: the guest lags behind real time
+rem                          and host timer noise returns when the guest is idle
 rem To quit QEMU: press Ctrl+A, release, then press X.
 rem Port forwarding: localhost:2222 -> VM port 22 (SSH)
 rem                  localhost:8080 -> VM port 8080 (telemetry web server)
