@@ -31,7 +31,8 @@ Same code, same fault, same moment (a `kill` of the flight controller 8 s into t
 | `mlockall` | `rt_prio` | Keeps real-time processes' memory resident. |
 | `slog2info`, `pidin` | used during development | Verifying actual priorities and system state. |
 
-Planned (not yet done): `tracelogger` kernel-trace capture of a failure and recovery, restricted process privileges.
+Kernel evidence: a `tracelogger` capture of a kill and recovery is analysed in `docs/trace-kill-recovery.md` (kill to dead thread 0.55 ms, replacement process started 11 ms after the kill, priorities confirmed).
+Planned: QNX native message passing for the control path, restricted process privileges.
 
 ## Architecture
 
@@ -49,10 +50,10 @@ Planned (not yet done): `tracelogger` kernel-trace capture of a failure and reco
 ```
 
 - `sim`: planar booster model at 1 kHz (altitude, drift, tilt, gimbal, throttle limits, fuel).
-- `primary` / `backup`: 100 Hz landing controllers. The backup uses the same control law in a separate process (an independently designed backup is future work).
-- `monitor`: watches the primary's heartbeat (>50 ms stale = failure) and command sanity, then fails over and kills a hung primary.
+- `primary` / `backup`: 100 Hz landing controllers with **different designs**. The primary tracks a braking-speed curve; the backup is energy-based (stop-height ignition, feed-forward on the required deceleration, time-to-go lateral guidance) and shares no code with the primary.
+- `monitor`: watches the primary's heartbeat (>50 ms stale = failure), command sanity, and a **vehicle safety envelope** (climbing, excessive tilt, or needing more deceleration than is safely available, judged from vehicle state only), then fails over to the backup and kills the faulty primary.
 - `supervisor`: restarts any dead controller or monitor.
-- `chaos`: injects `kill`, `segv`, `hang`, `leak`, `hog` at a chosen time.
+- `chaos`: injects `kill`, `segv`, `hang`, `leak`, `hog` and `bug` (a silent logic bug: the primary keeps running and heartbeating but commands zero thrust) at a chosen time.
 - `touchdown serve`: small HTTP server that runs a mission on request and returns the recorded flight as JSON.
 - `booster.h`: portable physics and controller, also compiled and tested on a normal PC (`test/`).
 
@@ -60,8 +61,8 @@ Planned (not yet done): `tracelogger` kernel-trace capture of a failure and reco
 
 ## Results so far (QNX 8.0 in QEMU, `-icount` virtual clock)
 
-Fault matrix from `scripts/step2.sh`: with `qnx`, kill, segv, hang, leak and hog all end in a landing. With `naive`, kill and segv end
-in a crash at 63 m/s. Full 1 kHz timer loop, real-time priority 50 with CPU hogs: max jitter 1.5 us, 0 misses; the same loop at
+Fault matrix from `scripts/step2.sh` (11 cases, all as designed): with `qnx`, kill, segv, hang, leak, hog and bug all end in a landing. With `naive`, kill and segv end
+in a crash at 63 m/s, and the silent `bug` ends in a crash at 146 m/s. Timing in `qnx` runs: max sim-loop interval jitter 3.3 to 4.2 us, 0 misses; `naive` runs: about 4.6 ms. Full 1 kHz timer loop, real-time priority 50 with CPU hogs: max jitter 1.5 us, 0 misses; the same loop at
 default priority: about 15 ms max jitter and every deadline missed (`docs/timing-results.md`).
 
 ## Honest measurements
@@ -86,7 +87,7 @@ Tested with: **QNX Software Development Platform 8.0** on Windows, target `x86_6
 Command-line runs without the dashboard: `/tmp/touchdown qnx kill 8`, `/tmp/touchdown naive kill 8` (mode, fault, injection time in simulated seconds).
 `scripts/step2.sh` runs the whole fault matrix.
 
-Host-side tests (normal PC, gcc): `gcc -O2 -o sim_host test/sim_host.c -lm && ./sim_host` and `test/lag_host.c`.
+Host-side tests (normal PC, gcc, no QNX needed): `gcc -O2 -o sim_host test/sim_host.c -lm && ./sim_host`; `test/ctrl_sweep.c` compares the two controllers on 300 random starts (primary landed 253, backup 287; both tuned on different sets); `test/env_test.c` checks the safety envelope (0 false alarms in 300 healthy flights, 98 of 100 landings after a silent zero-thrust bug).
 
 ## Repository layout
 
@@ -107,7 +108,8 @@ The author ran every build and test on QNX 8.0 themselves, made the project deci
 ## Limitations
 
 - Planar (2-D) physics, simplified actuators, a single fixed mission profile.
-- Backup controller shares the primary's control law.
+- Two controllers cannot vote: the monitor decides from a vehicle-state safety envelope, which a production system would back with a third channel.
+- Control and telemetry still go through POSIX shared memory; moving the critical path to QNX native message passing is planned.
 - The leak fault checks its own 64 MB budget rather than relying on a system out-of-memory kill.
 - Naive-versus-QNX comparison depends on the chosen faults; it is a demonstration of the scheduling and recovery features, not a statistical benchmark.
 

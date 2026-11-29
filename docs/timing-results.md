@@ -52,6 +52,13 @@ Fault injected 8 s into the descent. `qnx` = real-time priorities + safety monit
 | hang (infinite loop) | Landed (monitor fails over to backup and kills the primary; supervisor restarts it) | not run |
 | leak (allocates until a 64 MB self-imposed budget, then abort) | Landed (failover, restart) | not run |
 | hog (4 CPU-spinning processes at default priority) | Landed | not run (starves the sim; run capped at 60 virtual s) |
+| bug (primary keeps running but commands zero thrust) | Landed (monitor's safety envelope trips 1.5 s later, switches to backup) | Crashed, 145.6 m/s |
+
+Second run (independent backup, interval-jitter metric), `scripts/step2.sh`, 11 cases:
+qnx none/kill/segv/hang/leak/hog/bug all LANDED (hang, leak and bug finished on the backup controller); naive none LANDED, naive kill/segv CRASHED (63.2 m/s), naive bug CRASHED (145.6 m/s).
+Sim-loop max interval jitter: qnx 3.3 to 4.2 us with 0 misses; naive about 4.6 ms with 6 to 24 misses per run. Monitor detection: 50 ms for a hang, about 0.7 s for a leak (until the process aborts), 1.5 s for the silent bug.
+
+Host-side controller comparison (`test/ctrl_sweep.c`, 300 random starts, x within 150 m, height 1000 to 1800 m): primary landed 253, backup landed 287.
 
 Notes:
 - The first hang test froze the VM: a hung primary spinning at real-time priority 52 starved the backup (51) and the supervisor

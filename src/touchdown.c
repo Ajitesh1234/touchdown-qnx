@@ -10,7 +10,7 @@
  * controller or monitor that dies. In "naive" mode there is no monitor, no
  * restart and no real-time priorities: same code, same faults, nothing protecting it.
  *
- * Usage: touchdown qnx|naive [none|kill|segv|hang|leak|hog] [inject_at_sim_seconds]
+ * Usage: touchdown qnx|naive [none|kill|segv|hang|leak|hog|bug] [inject_at_sim_seconds]
  *        touchdown serve [port] [dashboard.html]   (web server: GET / , /run?mode=..&fault=..&at=.. , /last)
  * Shared state lives in POSIX shared memory (shm_open + mmap).
  * Educational simulation only. Not flight software.
@@ -38,11 +38,11 @@
 
 enum { R_SIM, R_PRIMARY, R_BACKUP, R_MONITOR, R_CHAOS, R_COUNT };
 static const char *role_name[R_COUNT] = { "sim", "primary", "backup", "monitor", "chaos" };
-enum { F_NONE, F_KILL, F_SEGV, F_HANG, F_LEAK, F_HOG };
-static const char *fault_name[] = { "none", "kill", "segv", "hang", "leak", "hog" };
+enum { F_NONE, F_KILL, F_SEGV, F_HANG, F_LEAK, F_HOG, F_BUG };
+static const char *fault_name[] = { "none", "kill", "segv", "hang", "leak", "hog", "bug" };
 
 #define NEVENTS 32
-typedef struct { double t; char msg[80]; } event_t;
+typedef struct { double t; char msg[128]; } event_t;
 
 #define MAXSAMP 4096
 typedef struct { float t, x, z, vx, vz, th, thr, gim, fuel; int act; } sample_t;
@@ -141,7 +141,8 @@ static void role_sim(void) {
 static void role_ctrl(int idx) {
     rt_prio(idx == 0 ? 52 : 53);   /* backup above primary so a runaway primary cannot starve it */
     int64_t next = now_ns();
-    int leaking = 0; size_t leaked = 0;
+    int leaking = 0, bugged = 0; size_t leaked = 0;
+    ctrl_backup_reset();
     while (!S->landed) {
         next += 10000000;
         sleep_until(next);
@@ -151,6 +152,7 @@ static void role_ctrl(int idx) {
             if (f == F_SEGV) { *(volatile int *)0 = 1; }
             if (f == F_HANG) { for (;;) { } }
             if (f == F_LEAK) leaking = 1;
+            if (f == F_BUG) bugged = 1;      /* silent logic bug: keeps running, commands zero thrust */
         }
         if (leaking) {                       /* grows 1 MB per cycle; own budget check */
             char *p = malloc(1 << 20);
@@ -158,7 +160,8 @@ static void role_ctrl(int idx) {
             if (!p || leaked > (64u << 20)) abort();   /* memory budget exceeded */
         }
         meas_t m = S->meas; cmd_t c;
-        ctrl_step(&m, &c);
+        if (idx == 0) ctrl_step(&m, &c); else ctrl_backup_step(&m, &c);   /* two independent designs */
+        if (idx == 0 && bugged) { c.throttle = 0.0; c.gimbal = 0.0; }
         S->cmd[idx] = c;
         S->hb[idx]++;
     }
@@ -175,9 +178,13 @@ static void role_monitor(void) {
         uint64_t h = S->hb[0];
         if (h != last_hb) { last_hb = h; last_change = now_ns(); }
         const char *why = NULL;
+        meas_t mm = S->meas; int env = envelope_check(&mm);
         if (now_ns() - last_change > 50000000LL) why = "primary heartbeat lost (>50 ms)";
         else if (!isfinite(S->cmd[0].throttle) || !isfinite(S->cmd[0].gimbal))
             why = "primary command not finite";
+        else if (env == ENV_CLIMBING) why = "vehicle outside safety envelope (climbing)";
+        else if (env == ENV_TILT) why = "vehicle outside safety envelope (tilt)";
+        else if (env == ENV_CANNOT_STOP) why = "vehicle outside safety envelope (cannot stop in time)";
         if (why) {
             S->active = 1;
             event("MONITOR: %s -> switched to backup, killing primary", why);
@@ -346,7 +353,7 @@ static void serve(int port, const char *html_path) {
         } else if (!strncmp(path, "/run", 4)) {
             int qnx = strstr(path, "mode=naive") ? 0 : 1;
             int fault = F_NONE;
-            for (int i = 0; i <= F_HOG; i++) {
+            for (int i = 0; i <= F_BUG; i++) {
                 char key[32]; snprintf(key, sizeof key, "fault=%s", fault_name[i]);
                 if (strstr(path, key)) fault = i;
             }
@@ -368,7 +375,7 @@ static void serve(int port, const char *html_path) {
 int main(int argc, char **argv) {
     int is_serve = argc > 1 && !strcmp(argv[1], "serve");
     if (argc < 2 || (!is_serve && strcmp(argv[1], "qnx") && strcmp(argv[1], "naive"))) {
-        fprintf(stderr, "usage: %s qnx|naive [none|kill|segv|hang|leak|hog] [inject_at_s]\n       %s serve [port] [index.html]\n",
+        fprintf(stderr, "usage: %s qnx|naive [none|kill|segv|hang|leak|hog|bug] [inject_at_s]\n       %s serve [port] [index.html]\n",
                 argv[0], argv[0]);
         return 1;
     }
@@ -388,7 +395,7 @@ int main(int argc, char **argv) {
     int fault = F_NONE;
     if (argc > 2) {
         fault = -1;
-        for (int i = 0; i <= F_HOG; i++) if (!strcmp(argv[2], fault_name[i])) fault = i;
+        for (int i = 0; i <= F_BUG; i++) if (!strcmp(argv[2], fault_name[i])) fault = i;
         if (fault < 0) { fprintf(stderr, "unknown fault %s\n", argv[2]); return 1; }
     }
     double at = argc > 3 ? atof(argv[3]) : 8.0;

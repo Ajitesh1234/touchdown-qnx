@@ -104,4 +104,53 @@ static inline void ctrl_step(const meas_t *m, cmd_t *c) {
     double th_t = b_clamp(0.06 * (vx_des - m->vx), -0.15, 0.15);
     c->gimbal = b_clamp(1.6 * (th_t - m->theta) - 2.4 * m->omega, -B_GIMBAL_MAX, B_GIMBAL_MAX);
 }
+
+/* Independent backup controller: a different design from ctrl_step().
+ *  - vertical: energy-based "stop height". Burn starts when the required deceleration
+ *    v^2/(2h) reaches a threshold, then thrust follows the required deceleration (feed-forward)
+ *    with a sink-rate trim near the ground. It does not track a velocity curve.
+ *  - lateral: time-to-go guidance: tilt command from the lateral acceleration needed to null
+ *    position and drift by touchdown.
+ * Written separately from ctrl_step(); shares no code with it. */
+/* tuning of the backup controller: lateral position gain, lateral velocity gain, ignition decel,
+ * feed-forward gain, near-ground sink trim gain, touchdown sink target */
+static double bk_p[6] = { 2.045, 6.387, 8.726, 1.013, 1.676, 1.940 };
+static int backup_burning;                       /* latch: engine ignited (the only state this controller keeps) */
+static inline void ctrl_backup_reset(void) { backup_burning = 0; }
+static inline void ctrl_backup_step(const meas_t *m, cmd_t *c) {
+    const double vt = bk_p[5];                   /* touchdown sink-rate target, m/s */
+    double h = m->z > 1.0 ? m->z : 1.0;
+    double sink = -m->vz;                        /* positive when descending */
+    double a_req = 0.0;
+    if (sink > vt) a_req = (sink * sink - vt * vt) / (2.0 * h);   /* decel needed to reach vt at the ground */
+    if (a_req > bk_p[2]) backup_burning = 1;     /* ignite when the stop height is reached */
+    if (sink < 0.2) backup_burning = 0;          /* climbing or stopped: engine off */
+    double mass_est = B_DRY_MASS + 1200.0;
+    double thr = 0.0;
+    if (backup_burning) {
+        double trim = (h < 60.0) ? bk_p[4] * (sink - vt) : 0.0;     /* sink-rate trim near the ground */
+        double a_up = B_G + bk_p[3] * a_req + trim;                 /* feed-forward on required decel */
+        double ct = cos(m->theta > 1.0 || m->theta < -1.0 ? 1.0 : m->theta);
+        thr = a_up * mass_est / (B_TMAX * ct);
+    }
+    c->throttle = b_clamp(thr, 0.0, 1.0);
+
+    double tgo = h / (sink > 5.0 ? sink : 5.0);
+    if (tgo < 2.0) tgo = 2.0;
+    double ax = -(bk_p[0] * m->x / (tgo * tgo) + bk_p[1] * m->vx / tgo);  /* accel to null x and vx at touchdown */
+    double th_c = b_clamp(ax / B_G, -0.15, 0.15);
+    c->gimbal = b_clamp(2.0 * (th_c - m->theta) - 3.0 * m->omega, -B_GIMBAL_MAX, B_GIMBAL_MAX);
+}
+
+/* Safety envelope, judged from the vehicle state only (independent of both controllers).
+ * Returns 0 if inside the envelope, else a reason code. */
+enum { ENV_OK = 0, ENV_CLIMBING = 1, ENV_TILT = 2, ENV_CANNOT_STOP = 3 };
+static inline int envelope_check(const meas_t *m) {
+    if (m->z > 30.0 && m->vz > 3.0) return ENV_CLIMBING;              /* a landing vehicle should not climb */
+    if (fabs(m->theta) > 0.5) return ENV_TILT;                        /* tilt beyond recovery */
+    double sink = -m->vz;
+    if (sink > 20.0 && m->z > 20.0 && (sink * sink) / (2.0 * m->z) > 9.5)
+        return ENV_CANNOT_STOP;                                       /* needs more decel than we can safely give */
+    return ENV_OK;
+}
 #endif
