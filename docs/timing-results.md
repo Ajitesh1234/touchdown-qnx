@@ -66,6 +66,44 @@ Notes:
   and the supervisor was raised to 57. This is a real consequence of fixed-priority scheduling.
 - Failover latency (monitor): heartbeat loss is declared after 50 ms of no heartbeat; supervisor restart after a kill took about 10 ms.
 
+## 3b. Message-passing rewrite (control path on QNX native IPC)
+
+The same 11-case matrix was re-run after moving the control path to `MsgSend`/`MsgReceive`/`MsgReply` with the 1 kHz tick as a timer pulse
+on the same channel. Outcomes are identical to section 3: qnx all LANDED (hang and bug finished on the backup), naive kill/segv/bug CRASHED
+(63.2, 63.2, 145.6 m/s). qnx max sim-loop interval jitter 3.3 to 4.2 us with 0 misses; naive about 4.6 ms.
+A first run of this matrix lost two cases to a full disk: deliberate segv/abort crashes left core dumps in `/data/var/dumper`
+(57 MB on a 63 MB data partition). Fixed by setting `RLIMIT_CORE` to 0 in the controllers and clearing the folder between cases.
+
+## 3c. Repeat trials on QNX (`scripts/trials.sh`, `touchdown bench`)
+
+Each trial uses a random start (x +-100 m, altitude 1200-1800 m, descent 60-100 m/s) and a random fault time (4-12 s of simulated time).
+Same random seed every run, so the set of trials is reproducible. QNX 8.0 in QEMU with `-icount`.
+
+| Mode | Fault | Trials | Landed | Crashed | Recovery ms (min / median / max) | Worst sim jitter |
+|---|---|---|---|---|---|---|
+| QNX | kill | 10 | 10 | 0 | 11 / 11 / 11 | 3.4 us |
+| QNX | segv | 10 | 10 | 0 | 11 / 11 / 11 | 3.8 us |
+| QNX | hang | 10 | 10 | 0 | 52 / 57 / 59 | 3.9 us |
+| QNX | leak | 10 | 10 | 0 | 649 / 660 / 660 | 3.7 us |
+| QNX | hog | 10 | 10 | 0 | n/a (no recovery needed) | 3.8 us |
+| QNX | silent bug | 10 | 10 | 0 | 1025 / 1577 / 1776 | 3.9 us |
+| Naive | kill | 5 | 0 | 5 | none | 4649 us |
+| Naive | segv | 5 | 0 | 5 | none | 4646 us |
+| Naive | silent bug | 5 | 0 | 5 | none | 4628 us |
+
+**Recovery** is the simulated time from the injected fault to the first recovery action: the supervisor restarting a dead process
+(kill, segv, leak) or the monitor switching to the backup (hang, bug). It is not the time to a good landing.
+
+How to read the rows:
+- kill/segv: 11 ms is the supervisor poll plus restart. The restarted primary resumes control; the flight stays on the primary.
+- hang: about 50 ms is the heartbeat-timeout threshold (50 ms) plus a few ms. The monitor, running above the hung task, kills it and the backup takes over.
+- leak: about 660 ms is how long the leaking process takes to hit its 64 MB budget and abort. That is the process dying of its own fault, not fast detection. A leak-rate detector would be faster; we have not built one.
+- hog: a runaway ordinary-priority task never disturbed the real-time loop, so there was nothing to recover from. The row shows isolation, not recovery.
+- silent bug: 1-1.8 s is how long the vehicle takes to leave the safety envelope after the controller starts commanding zero thrust. The monitor catches a fault that no process-level check can see, at the cost of this delay. 10 of 10 trials still landed on the backup.
+
+Limits: 10 trials per fault is a small sample, so min/max are indicative, not statistics. All times are virtual (QEMU `-icount`), not hardware latency. One run of one machine.
+Naive worst jitter of about 4.6 ms is the same loop without real-time priorities; we measured it but did not investigate the exact scheduler cause.
+
 ## 4. Dashboard A/B run (kill at 8 s, interval-jitter metric)
 
 | | qnx | naive |

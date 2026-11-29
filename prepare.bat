@@ -1,5 +1,6 @@
 @echo off
-rem Touchdown step 4: build touchdown, boot the VM, copy touchdown + dashboard + test script in.
+rem Builds touchdown for QNX 8.0 (x86_64), boots the VM normally and copies the files in.
+rem Works by double-click or from a qnxshell.bat window. Edit the paths below if yours differ.
 cd /d "%~dp0"
 where qcc >nul 2>nul
 if not errorlevel 1 goto haveqcc
@@ -15,16 +16,17 @@ echo [2/3] Starting the VM in a new window. Waiting 100 s for it to come up...
 start "QNX VM" cmd /c vm.bat
 timeout /t 100 /nobreak >nul
 echo [3/3] Copying files in. Type the password  root  when asked.
-scp -P 2222 -o Ciphers=aes128-ctr -o MACs=hmac-sha2-256 -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL build\touchdown web\index.html scripts\step2.sh root@localhost:/tmp/
+scp -P 2222 -o Ciphers=aes128-ctr -o MACs=hmac-sha2-256 -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL build\touchdown web\index.html scripts\matrix.sh scripts\trials.sh scripts\trace.sh root@localhost:/tmp/
 if errorlevel 1 goto copyfail
 echo.
 echo DONE. Now:
 echo   1. Click the VM window, press Ctrl+A then X to quit it.
 echo   2. In a window opened by qnxshell.bat run:  vm.bat icount
-echo   3. At the # prompt type:  sh /tmp/step2.sh
-echo      Wait for STEP2 REPORT END, then paste everything between BEGIN and END into the chat.
-echo   4. Then start the dashboard:  /tmp/touchdown serve 8080 /tmp/index.html
-echo      and open http://localhost:8080 , choose fault bug, press Run A/B, and send a screenshot.
+echo   3. At the # prompt run ONE of:
+echo        /tmp/touchdown serve 8080 /tmp/index.html     (then open http://localhost:8080)
+echo        sh /tmp/matrix.sh                             (11 fault cases)
+echo        sh /tmp/trials.sh                             (repeat trials with recovery latency)
+echo        sh /tmp/trace.sh                              (kernel trace of a kill and recovery)
 goto end
 :buildfail
 echo.

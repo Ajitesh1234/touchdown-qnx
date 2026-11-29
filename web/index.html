@@ -32,6 +32,12 @@ canvas{display:block;width:100%;height:auto;background:#070a12}
 .ctl.bk{border-color:var(--warn);color:var(--warn);background:#1d1608}
 .log{padding:8px 14px;min-height:96px;max-height:150px;overflow:auto;font-size:12px;border-top:1px solid var(--line)}
 .log div{padding:1px 0}.e-chaos{color:var(--bad)}.e-mon{color:var(--warn)}.e-sup{color:var(--good)}.e-x{color:var(--mute)}
+.tl{display:block;width:100%;height:auto;background:#0e1422;border-top:1px solid var(--line)}
+.why{padding:6px 20px 0;color:var(--mute);font-size:12px;max-width:1000px}
+.why b{color:var(--ink)}
+details{margin:0 20px 18px;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:10px 14px}
+summary{cursor:pointer;color:var(--acc)}
+details svg{width:100%;height:auto;margin-top:10px}
 .met{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line);border-top:1px solid var(--line)}
 .met div{background:var(--panel);padding:8px 10px;font-size:11px;color:var(--mute)}
 .met b{display:block;color:var(--ink);font-size:14px}
@@ -48,7 +54,30 @@ footer{padding:0 20px 24px;color:var(--mute);font-size:11px;max-width:900px}
  <button id="replay">Replay</button>
 </div>
 <div id="status">Pick a fault and press Run. Each run executes inside the QNX VM; this page replays the recorded flight.</div>
+<div class="why"><b>Why this matters:</b> an autonomous controller will eventually crash, hang or give wrong answers. The question is what happens next.
+Both flights below run the <b>same program</b> and suffer the <b>same fault</b>. The QNX run uses real-time priorities, message-passing isolation, a safety monitor and a supervisor.
+The Naive run has none of them. This is a testbed for fault containment in safety-critical control, not a real flight computer.</div>
 <main id="panels"></main>
+<details><summary>Architecture: how the QNX run is built</summary>
+<svg viewBox="0 0 760 330" role="img" aria-label="Touchdown architecture">
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#5aa9ff"/></marker></defs>
+<style>.b{fill:#0e1422;stroke:#2b3a5c;stroke-width:1.5}.t{fill:#e6ebf5;font:12px ui-monospace,monospace}.s{fill:#8793ab;font:10px ui-monospace,monospace}.l{stroke:#5aa9ff;stroke-width:1.5;fill:none;marker-end:url(#ar)}.k{stroke:#ff5d6c;stroke-width:1.5;fill:none;stroke-dasharray:4 3;marker-end:url(#ar)}.g{stroke:#3ddc97;stroke-width:1.5;fill:none;stroke-dasharray:4 3;marker-end:url(#ar)}</style>
+<rect class="b" x="280" y="20" width="200" height="86" rx="8"/><text class="t" x="296" y="44">sim (plant + message server)</text><text class="s" x="296" y="62">priority 60 · 1 kHz timer pulse</text><text class="s" x="296" y="78">owns vehicle state + commands</text><text class="s" x="296" y="94">QNX channel (MsgReceive/MsgReply)</text>
+<rect class="b" x="20" y="170" width="170" height="64" rx="8"/><text class="t" x="34" y="194">primary controller</text><text class="s" x="34" y="212">priority 52 · 100 Hz</text><text class="s" x="34" y="226">braking-curve design</text>
+<rect class="b" x="215" y="200" width="170" height="64" rx="8"/><text class="t" x="229" y="224">backup controller</text><text class="s" x="229" y="242">priority 53 · 100 Hz</text><text class="s" x="229" y="256">energy-based, independent</text>
+<rect class="b" x="410" y="170" width="170" height="64" rx="8"/><text class="t" x="424" y="194">safety monitor</text><text class="s" x="424" y="212">priority 56 · 100 Hz</text><text class="s" x="424" y="226">heartbeat + vehicle envelope</text>
+<rect class="b" x="590" y="20" width="150" height="64" rx="8"/><text class="t" x="604" y="44">supervisor</text><text class="s" x="604" y="62">priority 57 (parent)</text><text class="s" x="604" y="76">fork / waitpid restart</text>
+<rect class="b" x="590" y="190" width="150" height="54" rx="8"/><text class="t" x="604" y="214">chaos injector</text><text class="s" x="604" y="230">kill segv hang leak hog bug</text>
+<rect class="b" x="20" y="20" width="200" height="64" rx="8"/><text class="t" x="34" y="44">web server + dashboard</text><text class="s" x="34" y="62">reads recorded telemetry</text><text class="s" x="34" y="76">(shared memory, read-only)</text>
+<path class="l" d="M105 170 L300 106"/><text class="s" x="120" y="135">MsgSend GET / SET</text>
+<path class="l" d="M300 200 L330 106"/><text class="s" x="338" y="150">MsgSend GET / SET</text>
+<path class="l" d="M495 170 L450 106"/><text class="s" x="470" y="140">MsgSend MON · switch</text>
+<path class="k" d="M410 205 L192 205"/><text class="s" x="270" y="196" fill="#ff5d6c">SIGKILL faulty primary</text>
+<path class="g" d="M665 84 L665 130 L110 130 L110 168"/><text class="s" x="520" y="124">restart dead roles</text>
+<path class="k" d="M665 190 L640 150 L240 150 L130 168"/><text class="s" x="560" y="168">injects faults</text>
+<text class="s" x="20" y="300">Faults run at ordinary priority 10, so they cannot preempt the real-time roles. The Naive run keeps all roles but drops priorities, monitor and supervisor.</text>
+<text class="s" x="20" y="316">Message passing: the sim thread keeps its own priority on receive (_NTO_CHF_FIXED_PRIORITY), so the plant stays at 60.</text>
+</svg></details>
 <footer>Same program, same fault, same moment. The QNX run uses real-time priorities, a safety monitor and a supervisor that restarts failed processes. The Naive run is the identical code with none of those. Timing numbers are virtual-time measurements from an emulator, not hardware latency.</footer>
 <script>
 const $=id=>document.getElementById(id);
@@ -57,10 +86,10 @@ function mkPanel(key,title,cls,tag){
   const el=document.createElement('section');el.className='card';
   el.innerHTML=`<h2><span>${title}</span><span class="tag ${cls}">${tag}</span></h2>
   <div class="stage"><canvas width="640" height="400"></canvas><div class="hud"></div><div class="ctl">PRIMARY</div><div class="banner"></div></div>
-  <div class="log"></div><div class="met"></div>`;
+  <canvas class="tl" width="640" height="84"></canvas><div class="log"></div><div class="met"></div>`;
   $('panels').appendChild(el);
   const p={el,cv:el.querySelector('canvas'),hud:el.querySelector('.hud'),ctl:el.querySelector('.ctl'),
-    banner:el.querySelector('.banner'),log:el.querySelector('.log'),met:el.querySelector('.met'),data:null,trail:[],shown:0};
+    banner:el.querySelector('.banner'),tl:el.querySelector('.tl'),log:el.querySelector('.log'),met:el.querySelector('.met'),data:null,trail:[],shown:0};
   p.cx=p.cv.getContext('2d');panels[key]=p;return p;
 }
 mkPanel('qnx','A · QNX','q','RT priorities · monitor · supervisor');
@@ -130,11 +159,30 @@ function draw(p,t){
   // events
   const vis=d.events.filter(e=>e[0]<=tt);
   if(vis.length!==p.shown){p.shown=vis.length;p.log.innerHTML=vis.map(e=>`<div class="${evClass(e[1])}">t=${e[0].toFixed(2)}s  ${e[1]}</div>`).join('');p.log.scrollTop=1e9}
+  drawTimeline(p,tt,end);
   // banner
   p.banner.className='banner'+(done?(d.result==='LANDED'?' show ok':' show fail'):'');
   p.banner.textContent=d.result==='LANDED'?'SOFT LANDING':d.result==='CRASHED'?'CRASHED':'NO RESULT';
 }
 
+function drawTimeline(p,tt,end){
+  const d=p.data,c=p.tl.getContext('2d'),W=p.tl.width,H=p.tl.height,L=10,R=W-10,x=t=>L+(R-L)*t/end;
+  c.clearRect(0,0,W,H);c.fillStyle='#0e1422';c.fillRect(0,0,W,H);
+  // controller band
+  const s=d.samples;let y0=47,hb=12;
+  for(let i=0;i<s.length-1;i++){c.fillStyle=s[i][9]?'#ffb454':'#3ddc97';c.fillRect(x(s[i][0]),y0,Math.max(1,x(s[i+1][0])-x(s[i][0])+0.5),hb)}
+  // crash / landing end marker
+  c.fillStyle=d.result==='LANDED'?'#3ddc97':'#ff5d6c';c.beginPath();c.arc(x(end),y0+hb/2,6,0,7);c.fill();
+  // events
+  c.font='10px monospace';c.textAlign='center';
+  d.events.forEach((e,i)=>{const ly=11+(i%3)*10;const col=e[1].startsWith('CHAOS')?'#ff5d6c':e[1].startsWith('MONITOR')?'#ffb454':e[1].startsWith('SUPERVISOR')?'#3ddc97':'#8793ab';
+    const lab=e[1].startsWith('CHAOS')?'fault':e[1].startsWith('MONITOR')?'failover':e[1].startsWith('SUPERVISOR')?'restart':'event';
+    c.strokeStyle=col;c.beginPath();c.moveTo(x(e[0]),ly+2);c.lineTo(x(e[0]),y0+hb+6);c.stroke();c.fillStyle=col;c.textAlign='left';c.fillText(lab+' '+e[0].toFixed(2)+'s',Math.min(x(e[0])+4,W-90),ly+8)});
+  // playhead
+  c.strokeStyle='#fff';c.lineWidth=2;c.beginPath();c.moveTo(x(tt),20);c.lineTo(x(tt),H-8);c.stroke();c.lineWidth=1;
+  c.fillStyle='#8793ab';c.textAlign='left';c.fillText('0 s',L,H-2);c.textAlign='right';c.fillText(end.toFixed(0)+' s',R,H-2);
+  c.textAlign='center';c.fillText('controller in command: green = primary, amber = backup',W/2,H-2);
+}
 function setMetrics(p,d){
   p.met.innerHTML=`<div>result<b>${d.result}</b></div><div>touchdown<b>${Math.abs(d.vz).toFixed(1)} m/s</b></div>
   <div>restarts<b>${d.restarts}</b></div><div>sim jitter max<b>${(d.jit_max_us/1000).toFixed(2)} ms</b></div>`;
@@ -170,4 +218,5 @@ $('rq').onclick=()=>go(['qnx']);
 $('rn').onclick=()=>go(['naive']);
 $('replay').onclick=play;
 for(const k in panels)draw(panels[k],0);
+for(const k in panels)panels[k].tl.getContext('2d').clearRect(0,0,640,84);
 </script></body></html>
