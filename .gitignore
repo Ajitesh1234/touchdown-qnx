@@ -11,3 +11,5 @@ build/
 # Editor / OS noise
 .vscode/
 Thumbs.db
+
+trace/
