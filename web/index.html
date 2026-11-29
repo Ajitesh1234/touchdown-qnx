@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Touchdown</title>
+<style>
+:root{--bg:#0b0f17;--panel:#121826;--line:#232c3f;--ink:#e6ebf5;--mute:#8793ab;--good:#3ddc97;--bad:#ff5d6c;--warn:#ffb454;--acc:#5aa9ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+header{padding:16px 20px 8px;display:flex;flex-wrap:wrap;gap:12px 24px;align-items:baseline}
+h1{margin:0;font-size:22px;letter-spacing:.18em}
+.sub{color:var(--mute);font-size:12px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:8px 20px 14px;border-bottom:1px solid var(--line)}
+label{color:var(--mute);font-size:12px}
+select,input,button{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:7px 10px;font:inherit}
+input{width:64px}
+button{cursor:pointer}button:hover{border-color:var(--acc)}
+button.primary{background:var(--acc);color:#04101f;border-color:var(--acc);font-weight:700}
+button:disabled{opacity:.5;cursor:wait}
+#status{color:var(--warn);font-size:12px;min-height:18px;padding:6px 20px}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px;padding:8px 20px 24px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.card h2{margin:0;padding:10px 14px;font-size:13px;display:flex;justify-content:space-between;gap:8px;border-bottom:1px solid var(--line)}
+.tag{font-size:11px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--mute)}
+.tag.q{color:var(--good);border-color:var(--good)}.tag.n{color:var(--bad);border-color:var(--bad)}
+.stage{position:relative}
+canvas{display:block;width:100%;height:auto;background:#070a12}
+.hud{position:absolute;left:10px;top:8px;font-size:12px;line-height:1.5;color:#cfe0ff;text-shadow:0 0 4px #000}
+.hud b{color:#fff}
+.banner{position:absolute;left:0;right:0;top:42%;text-align:center;font-size:26px;font-weight:800;letter-spacing:.2em;opacity:0;transition:opacity .4s}
+.banner.show{opacity:1}.banner.ok{color:var(--good)}.banner.fail{color:var(--bad)}
+.ctl{position:absolute;right:10px;top:8px;font-size:11px;padding:2px 8px;border-radius:99px;border:1px solid var(--good);color:var(--good);background:#0b1a14}
+.ctl.bk{border-color:var(--warn);color:var(--warn);background:#1d1608}
+.log{padding:8px 14px;min-height:96px;max-height:150px;overflow:auto;font-size:12px;border-top:1px solid var(--line)}
+.log div{padding:1px 0}.e-chaos{color:var(--bad)}.e-mon{color:var(--warn)}.e-sup{color:var(--good)}.e-x{color:var(--mute)}
+.met{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line);border-top:1px solid var(--line)}
+.met div{background:var(--panel);padding:8px 10px;font-size:11px;color:var(--mute)}
+.met b{display:block;color:var(--ink);font-size:14px}
+footer{padding:0 20px 24px;color:var(--mute);font-size:11px;max-width:900px}
+</style></head><body>
+<header><h1>TOUCHDOWN</h1>
+<div class="sub">Simulated vertical-landing booster flight computer running on QNX 8.0 in QEMU. Educational simulation, not flight software.</div></header>
+<div class="bar">
+ <label>Fault <select id="fault"><option>kill</option><option>segv</option><option>hang</option><option>leak</option><option>hog</option><option>none</option></select></label>
+ <label>inject at <input id="at" type="number" min="1" max="15" value="8" step="1"> s</label>
+ <button class="primary" id="ab">Run A/B: QNX vs Naive</button>
+ <button id="rq">QNX only</button><button id="rn">Naive only</button>
+ <label>Speed <select id="speed"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option></select></label>
+ <button id="replay">Replay</button>
+</div>
+<div id="status">Pick a fault and press Run. Each run executes inside the QNX VM; this page replays the recorded flight.</div>
+<main id="panels"></main>
+<footer>Same program, same fault, same moment. The QNX run uses real-time priorities, a safety monitor and a supervisor that restarts failed processes. The Naive run is the identical code with none of those. Timing numbers are virtual-time measurements from an emulator, not hardware latency.</footer>
+<script>
+const $=id=>document.getElementById(id);
+const panels={};
+function mkPanel(key,title,cls,tag){
+  const el=document.createElement('section');el.className='card';
+  el.innerHTML=`<h2><span>${title}</span><span class="tag ${cls}">${tag}</span></h2>
+  <div class="stage"><canvas width="640" height="400"></canvas><div class="hud"></div><div class="ctl">PRIMARY</div><div class="banner"></div></div>
+  <div class="log"></div><div class="met"></div>`;
+  $('panels').appendChild(el);
+  const p={el,cv:el.querySelector('canvas'),hud:el.querySelector('.hud'),ctl:el.querySelector('.ctl'),
+    banner:el.querySelector('.banner'),log:el.querySelector('.log'),met:el.querySelector('.met'),data:null,trail:[],shown:0};
+  p.cx=p.cv.getContext('2d');panels[key]=p;return p;
+}
+mkPanel('qnx','A · QNX','q','RT priorities · monitor · supervisor');
+mkPanel('naive','B · Naive','n','same code · no protection');
+
+function interp(d,t){
+  const s=d.samples;if(!s.length)return null;
+  if(t<=s[0][0])return s[0];
+  const last=s[s.length-1];if(t>=last[0])return last;
+  let lo=0,hi=s.length-1;while(hi-lo>1){const m=(lo+hi)>>1;if(s[m][0]<=t)lo=m;else hi=m}
+  const a=s[lo],b=s[hi],f=(t-a[0])/(b[0]-a[0]||1);
+  return a.map((v,i)=>i===9?a[9]:v+(b[i]-v)*f);
+}
+function evClass(m){return m.startsWith('CHAOS')?'e-chaos':m.startsWith('MONITOR')?'e-mon':m.startsWith('SUPERVISOR')?'e-sup':'e-x'}
+
+function draw(p,t){
+  const d=p.data,cv=p.cv,c=p.cx,W=cv.width,H=cv.height;
+  c.clearRect(0,0,W,H);
+  if(!d){c.fillStyle='#34405a';c.font='16px monospace';c.textAlign='center';c.fillText('no run yet',W/2,H/2);return}
+  const end=d.samples[d.samples.length-1][0];
+  const tt=Math.min(t,end),s=interp(d,tt);
+  const [,x,z,vx,vz,th,thr,gim,fuel,act]=s;
+  // camera: zoom in as the booster descends, keep it in frame
+  const vh=Math.max(z*1.25+60,110),vw=vh*W/H*0.9;
+  const ex=Math.max(Math.abs(x)*2.4,vw);
+  const sc=Math.min(H*0.86/vh,W*0.9/ex);
+  const gy=H-34, sx=X=>W/2+(X-Math.min(Math.max(x,-1e9),1e9)*0)*sc, sy=Z=>gy-Z*sc;
+  const cxw=(Math.abs(x)>vw*0.38)?x*0.5:0;           // pan a little when far off the pad
+  const X=u=>W/2+(u-cxw)*sc;
+  // sky
+  const g=c.createLinearGradient(0,0,0,H);g.addColorStop(0,'#0a1224');g.addColorStop(1,'#1a2540');
+  c.fillStyle=g;c.fillRect(0,0,W,H);
+  // altitude ticks
+  c.strokeStyle='#1e2a44';c.lineWidth=1;c.fillStyle='#4a5a7c';c.font='10px monospace';c.textAlign='left';
+  const step=z>600?500:z>250?100:z>100?50:20;
+  for(let a=0;a<vh*1.2;a+=step){const yy=sy(a);if(yy<0)break;c.beginPath();c.moveTo(0,yy);c.lineTo(W,yy);c.stroke();c.fillText(a+' m',4,yy-2)}
+  // ground + pad
+  c.fillStyle='#1c2233';c.fillRect(0,gy,W,H-gy);
+  c.fillStyle='#2b3a2f';c.fillRect(X(-30),gy,60*sc,5);
+  c.fillStyle='#3ddc97';c.fillRect(X(-30),gy,2,5);c.fillRect(X(30)-2,gy,2,5);
+  c.fillStyle='#5a6a8c';c.textAlign='center';c.fillText('pad',X(0),gy+16);
+  // trail
+  p.trail.length=0;
+  const stepT=0.25;for(let q=0;q<=tt;q+=stepT){const k=interp(d,q);p.trail.push([X(k[1]),sy(k[2])])}
+  c.strokeStyle='rgba(120,170,255,.35)';c.beginPath();p.trail.forEach((q,i)=>i?c.lineTo(q[0],q[1]):c.moveTo(q[0],q[1]));c.stroke();
+  // booster
+  c.save();c.beginPath();c.rect(0,0,W,gy);c.clip();
+  const px=X(x),py=sy(z),L=46;
+  const done=t>=end;
+  if(done&&d.result==='CRASHED'){
+    for(let i=0;i<5;i++){c.fillStyle=`rgba(255,${120+i*20},60,${0.55-i*0.09})`;c.beginPath();c.arc(px,gy-4,16+i*11,Math.PI,0);c.fill()}
+    c.fillStyle='#2a1c1c';c.fillRect(px-26,gy-4,52,4);
+  }else{
+    c.save();c.translate(px,py-0);c.rotate(th);
+    if(thr>0.02){c.save();c.rotate(-gim*3);const fl=L*(0.5+thr*1.1)*(0.85+0.15*Math.sin(t*60));
+      const fg=c.createLinearGradient(0,0,0,fl);fg.addColorStop(0,'#fff6c8');fg.addColorStop(.4,'#ffb454');fg.addColorStop(1,'rgba(255,80,40,0)');
+      c.fillStyle=fg;c.beginPath();c.moveTo(-6,0);c.lineTo(6,0);c.lineTo(0,fl);c.closePath();c.fill();c.restore()}
+    c.fillStyle='#d9e2f5';c.fillRect(-7,-L,14,L);
+    c.fillStyle='#aab6d1';c.beginPath();c.moveTo(-7,-L);c.lineTo(0,-L-14);c.lineTo(7,-L);c.fill();
+    c.strokeStyle='#d9e2f5';c.lineWidth=2;c.beginPath();c.moveTo(-7,-6);c.lineTo(-16,2);c.moveTo(7,-6);c.lineTo(16,2);c.stroke();
+    c.restore();
+  }
+  c.restore();
+  // HUD
+  p.hud.innerHTML=`ALT <b>${z.toFixed(0)}</b> m<br>VZ <b>${vz.toFixed(1)}</b> m/s<br>VX <b>${vx.toFixed(1)}</b> m/s<br>X <b>${x.toFixed(0)}</b> m<br>TILT <b>${(th*57.3).toFixed(1)}</b>°<br>THR <b>${(thr*100).toFixed(0)}</b>%<br>FUEL <b>${fuel.toFixed(0)}</b> kg<br>T+ <b>${tt.toFixed(1)}</b> s`;
+  p.ctl.textContent=act?'BACKUP CONTROLLER':'PRIMARY CONTROLLER';p.ctl.className='ctl'+(act?' bk':'');
+  // events
+  const vis=d.events.filter(e=>e[0]<=tt);
+  if(vis.length!==p.shown){p.shown=vis.length;p.log.innerHTML=vis.map(e=>`<div class="${evClass(e[1])}">t=${e[0].toFixed(2)}s  ${e[1]}</div>`).join('');p.log.scrollTop=1e9}
+  // banner
+  p.banner.className='banner'+(done?(d.result==='LANDED'?' show ok':' show fail'):'');
+  p.banner.textContent=d.result==='LANDED'?'SOFT LANDING':d.result==='CRASHED'?'CRASHED':'NO RESULT';
+}
+
+function setMetrics(p,d){
+  p.met.innerHTML=`<div>result<b>${d.result}</b></div><div>touchdown<b>${Math.abs(d.vz).toFixed(1)} m/s</b></div>
+  <div>restarts<b>${d.restarts}</b></div><div>sim jitter max<b>${(d.jit_max_us/1000).toFixed(2)} ms</b></div>`;
+}
+
+let clock=0,last=0,raf=0;
+function frame(ts){
+  const dt=(ts-last)/1000;last=ts;clock+=dt*Number($('speed').value);
+  let more=false;
+  for(const k in panels){const p=panels[k];draw(p,clock);if(p.data&&clock<p.data.samples[p.data.samples.length-1][0]+1.5)more=true}
+  if(more)raf=requestAnimationFrame(frame);else raf=0;
+}
+function play(){clock=0;last=performance.now();for(const k in panels)panels[k].shown=-1;cancelAnimationFrame(raf);raf=requestAnimationFrame(frame)}
+
+async function runOne(mode){
+  const f=$('fault').value,at=$('at').value;
+  $('status').textContent=`Running ${mode.toUpperCase()} mission in the VM (fault: ${f} at ${at} s)...`;
+  const r=await fetch(`/run?mode=${mode}&fault=${f}&at=${at}`,{cache:'no-store'});
+  if(!r.ok)throw new Error('HTTP '+r.status);
+  const d=await r.json();panels[mode].data=d;setMetrics(panels[mode],d);panels[mode].trail=[];return d;
+}
+async function go(modes){
+  const btns=document.querySelectorAll('button');btns.forEach(b=>b.disabled=true);
+  try{
+    for(const m of modes)await runOne(m);
+    $('status').textContent='Replaying recorded flight.';
+    play();
+  }catch(e){$('status').textContent='Error: '+e.message+' (is the touchdown server running?)'}
+  btns.forEach(b=>b.disabled=false);
+}
+$('ab').onclick=()=>{panels.qnx.data=panels.naive.data=null;go(['qnx','naive'])};
+$('rq').onclick=()=>go(['qnx']);
+$('rn').onclick=()=>go(['naive']);
+$('replay').onclick=play;
+for(const k in panels)draw(panels[k],0);
+</script></body></html>

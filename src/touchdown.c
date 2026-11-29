@@ -11,6 +11,7 @@
  * restart and no real-time priorities: same code, same faults, nothing protecting it.
  *
  * Usage: touchdown qnx|naive [none|kill|segv|hang|leak|hog] [inject_at_sim_seconds]
+ *        touchdown serve [port] [dashboard.html]   (web server: GET / , /run?mode=..&fault=..&at=.. , /last)
  * Shared state lives in POSIX shared memory (shm_open + mmap).
  * Educational simulation only. Not flight software.
  * The backup uses the same control law as the primary (separate process, not a
@@ -31,6 +32,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
 #include "booster.h"
 
 enum { R_SIM, R_PRIMARY, R_BACKUP, R_MONITOR, R_CHAOS, R_COUNT };
@@ -41,13 +44,19 @@ static const char *fault_name[] = { "none", "kill", "segv", "hang", "leak", "hog
 #define NEVENTS 32
 typedef struct { double t; char msg[80]; } event_t;
 
+#define MAXSAMP 4096
+typedef struct { float t, x, z, vx, vz, th, thr, gim, fuel; int act; } sample_t;
+
 typedef struct {
     booster_t plant;                   /* written by sim only */
     meas_t meas;                       /* written by sim only */
     volatile int landed;               /* 0 flying, 1 landed, 2 crashed */
     volatile uint64_t ticks;
-    volatile double sim_max_late_us;   /* worst wake-up lateness of the sim loop */
-    volatile uint64_t sim_misses;      /* wake-ups later than 500 us */
+    volatile double sim_max_jit_us;    /* worst |interval - 1 ms| of the sim loop */
+    volatile uint64_t sim_misses;      /* intervals off by more than 500 us */
+    volatile int nsamp;                /* samples recorded (every 50 sim ms) */
+    sample_t samp[MAXSAMP];
+    int fault; double at;
 
     cmd_t cmd[2];                      /* slot 0 primary, slot 1 backup */
     volatile uint64_t hb[2];           /* heartbeat counters */
@@ -96,23 +105,37 @@ static void rt_prio(int prio) {
 #endif
 }
 
+static void record_sample(void) {
+    if (S->nsamp >= MAXSAMP) return;
+    sample_t *p = &S->samp[S->nsamp];
+    p->t = S->plant.t; p->x = S->plant.x; p->z = S->plant.z; p->vx = S->plant.vx; p->vz = S->plant.vz;
+    p->th = S->plant.theta; p->thr = S->plant.throttle; p->gim = S->plant.gimbal;
+    p->fuel = S->plant.fuel; p->act = S->active;
+    S->nsamp++;
+}
+
 static void role_sim(void) {
     rt_prio(60);
-    int64_t next = now_ns();
+    int64_t next = now_ns(), prev = 0;
+    record_sample();
     while (!S->landed && S->plant.t < 120.0) {
         next += 1000000;
         sleep_until(next);
-        double late = (now_ns() - next) / 1000.0;
-        if (S->ticks > 200) {
-            if (late > S->sim_max_late_us) S->sim_max_late_us = late;
-            if (late > 500.0) S->sim_misses++;
+        int64_t n = now_ns();
+        if (prev && S->ticks > 200) {
+            double j = fabs((n - prev) / 1000.0 - 1000.0);
+            if (j > S->sim_max_jit_us) S->sim_max_jit_us = j;
+            if (j > 500.0) S->sim_misses++;
         }
+        prev = n;
         cmd_t c = S->cmd[S->active];
         booster_step(&S->plant, &c, 0.001);
         booster_measure(&S->plant, &S->meas);
         S->landed = S->plant.landed;
         S->ticks++;
+        if (S->ticks % 50 == 0) record_sample();
     }
+    record_sample();
 }
 
 static void role_ctrl(int idx) {
@@ -190,33 +213,14 @@ static pid_t spawn_role(int role, int fault, double at) {
     return p;
 }
 
-int main(int argc, char **argv) {
-    if (argc < 2 || (strcmp(argv[1], "qnx") && strcmp(argv[1], "naive"))) {
-        fprintf(stderr, "usage: %s qnx|naive [none|kill|segv|hang|leak|hog] [inject_at_s]\n", argv[0]);
-        return 1;
-    }
-    int qnx = !strcmp(argv[1], "qnx");
-    int fault = F_NONE;
-    if (argc > 2) {
-        fault = -1;
-        for (int i = 0; i <= F_HOG; i++) if (!strcmp(argv[2], fault_name[i])) fault = i;
-        if (fault < 0) { fprintf(stderr, "unknown fault %s\n", argv[2]); return 1; }
-    }
-    double at = argc > 3 ? atof(argv[3]) : 8.0;
-
-    const char *name = getenv("TD_SHM") ? getenv("TD_SHM") : "/td_state";
-    shm_unlink(name);
-    int fd = shm_open(name, O_CREAT | O_RDWR | O_TRUNC, 0600);
-    if (fd < 0 || ftruncate(fd, sizeof(shared_t)) < 0) { perror("shm"); return 1; }
-    S = mmap(NULL, sizeof(shared_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (S == MAP_FAILED) { perror("mmap"); return 1; }
+static void run_mission(int qnx, int fault, double at) {
     memset(S, 0, sizeof *S);
-    S->qnx_mode = qnx;
+    S->qnx_mode = qnx; S->fault = fault; S->at = at;
     booster_init(&S->plant, 120.0, 1500.0, -80.0);
     booster_measure(&S->plant, &S->meas);
 
-    setpgid(0, 0);                      /* so we can clean up the whole group at the end */
-    if (qnx) set_sched(SCHED_FIFO, 57);   /* supervisor must outrank anything it supervises except sim and monitor */
+    setpgid(0, 0);                      /* own process group, so cleanup cannot hit the server */
+    if (qnx) set_sched(SCHED_FIFO, 57); /* supervisor outranks everything it supervises except sim and monitor */
     printf("touchdown: mode=%s fault=%s at=%.1fs\n", qnx ? "QNX (RT priorities, monitor, supervisor)"
            : "NAIVE (no priorities, no monitor, no restart)", fault_name[fault], at);
 
@@ -228,8 +232,8 @@ int main(int argc, char **argv) {
 
     int64_t t0 = now_ns();
     uint64_t printed = 0;
-    while (!S->landed && now_ns() - t0 < 240000000000LL) {
-        usleep(50000);
+    while (!S->landed && now_ns() - t0 < 60000000000LL) {
+        usleep(10000);
         int st; pid_t p;
         while ((p = waitpid(-1, &st, WNOHANG)) > 0) {
             int r;
@@ -257,16 +261,138 @@ int main(int argc, char **argv) {
     }
     usleep(100000);
     int outcome = S->landed;
-    printf("RESULT %s mode=%s fault=%s t=%.2f vz=%.2f vx=%.2f x=%.1f ctl=%s restarts=%d sim_max_late_us=%.1f sim_misses=%llu\n",
+    printf("RESULT %s mode=%s fault=%s t=%.2f vz=%.2f vx=%.2f x=%.1f ctl=%s restarts=%d sim_max_jitter_us=%.1f sim_misses=%llu\n",
            outcome == 1 ? "LANDED" : (outcome == 2 ? "CRASHED" : "TIMEOUT"),
            qnx ? "qnx" : "naive", fault_name[fault], S->plant.t, S->plant.vz, S->plant.vx, S->plant.x,
-           S->active ? "backup" : "primary", S->restarts, S->sim_max_late_us,
+           S->active ? "backup" : "primary", S->restarts, S->sim_max_jit_us,
            (unsigned long long)S->sim_misses);
     unsigned n = S->ev_n < NEVENTS ? S->ev_n : NEVENTS;
     for (unsigned i = 0; i < n; i++) printf("  event t=%6.2f  %s\n", S->ev[i].t, S->ev[i].msg);
-
+    fflush(stdout);
     signal(SIGTERM, SIG_IGN);
     kill(0, SIGTERM);                   /* stop children, including any hogs */
+}
+
+/* Runs one mission in a child process so the caller (server) is never in its group. */
+static void run_mission_forked(int qnx, int fault, double at) {
+    pid_t p = fork();
+    if (p == 0) { run_mission(qnx, fault, at); fflush(stdout); _exit(0); }
+    int st; waitpid(p, &st, 0);
+}
+
+static void json_str(FILE *f, const char *s) {
+    fputc('"', f);
+    for (; *s; s++) { if (*s == '"' || *s == '\\') fputc('\\', f); fputc(*s, f); }
+    fputc('"', f);
+}
+
+static void send_run_json(FILE *f) {
+    const char *res = S->landed == 1 ? "LANDED" : (S->landed == 2 ? "CRASHED" : "TIMEOUT");
+    fprintf(f, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\n"
+               "Cache-Control: no-store\r\nConnection: close\r\n\r\n");
+    fprintf(f, "{\"mode\":\"%s\",\"fault\":\"%s\",\"at\":%.1f,\"result\":\"%s\",\"t\":%.2f,\"vz\":%.2f,\"vx\":%.2f,"
+               "\"x\":%.1f,\"restarts\":%d,\"ctl\":\"%s\",\"jit_max_us\":%.1f,\"jit_miss\":%llu,\"ticks\":%llu,\"samples\":[",
+            S->qnx_mode ? "qnx" : "naive", fault_name[S->fault], S->at, res, S->plant.t, S->plant.vz,
+            S->plant.vx, S->plant.x, S->restarts, S->active ? "backup" : "primary", S->sim_max_jit_us,
+            (unsigned long long)S->sim_misses, (unsigned long long)S->ticks);
+    for (int i = 0; i < S->nsamp; i++) {
+        sample_t *p = &S->samp[i];
+        fprintf(f, "%s[%.3f,%.1f,%.1f,%.2f,%.2f,%.4f,%.3f,%.4f,%.0f,%d]", i ? "," : "",
+                p->t, p->x, p->z, p->vx, p->vz, p->th, p->thr, p->gim, p->fuel, p->act);
+    }
+    fprintf(f, "],\"events\":[");
+    unsigned n = S->ev_n < NEVENTS ? S->ev_n : NEVENTS;
+    for (unsigned i = 0; i < n; i++) {
+        fprintf(f, "%s[%.2f,", i ? "," : "", S->ev[i].t);
+        json_str(f, S->ev[i].msg);
+        fputc(']', f);
+    }
+    fprintf(f, "]}");
+}
+
+static void send_text(FILE *f, int code, const char *type, const char *body) {
+    fprintf(f, "HTTP/1.1 %d X\r\nContent-Type: %s\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n%s",
+            code, type, body);
+}
+
+static void serve(int port, const char *html_path) {
+    signal(SIGPIPE, SIG_IGN);
+    int ls = socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1; setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in a; memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_ANY); a.sin_port = htons(port);
+    if (bind(ls, (struct sockaddr *)&a, sizeof a) < 0 || listen(ls, 4) < 0) { perror("bind/listen"); exit(1); }
+    printf("touchdown server on port %d, dashboard file %s\n", port, html_path);
+    fflush(stdout);
+    for (;;) {
+        int c = accept(ls, NULL, NULL);
+        if (c < 0) continue;
+        char req[2048]; ssize_t n = read(c, req, sizeof req - 1);
+        if (n <= 0) { close(c); continue; }
+        req[n] = 0;
+        char path[512] = "";
+        sscanf(req, "GET %511s", path);
+        FILE *f = fdopen(c, "w");
+        if (!f) { close(c); continue; }
+        if (!strcmp(path, "/") || !strncmp(path, "/index.html", 11)) {
+            FILE *h = fopen(html_path, "r");
+            if (!h) send_text(f, 404, "text/plain", "dashboard file not found on the VM (copy index.html to /tmp)");
+            else {
+                fprintf(f, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+                char buf[4096]; size_t k;
+                while ((k = fread(buf, 1, sizeof buf, h)) > 0) fwrite(buf, 1, k, f);
+                fclose(h);
+            }
+        } else if (!strncmp(path, "/run", 4)) {
+            int qnx = strstr(path, "mode=naive") ? 0 : 1;
+            int fault = F_NONE;
+            for (int i = 0; i <= F_HOG; i++) {
+                char key[32]; snprintf(key, sizeof key, "fault=%s", fault_name[i]);
+                if (strstr(path, key)) fault = i;
+            }
+            double at = 8.0; char *q = strstr(path, "at=");
+            if (q) at = atof(q + 3);
+            if (at < 1.0) at = 1.0;
+            if (at > 15.0) at = 15.0;
+            run_mission_forked(qnx, fault, at);
+            send_run_json(f);
+        } else if (!strcmp(path, "/last") && S->nsamp > 0) {
+            send_run_json(f);
+        } else {
+            send_text(f, 404, "text/plain", "not found");
+        }
+        fclose(f);
+    }
+}
+
+int main(int argc, char **argv) {
+    int is_serve = argc > 1 && !strcmp(argv[1], "serve");
+    if (argc < 2 || (!is_serve && strcmp(argv[1], "qnx") && strcmp(argv[1], "naive"))) {
+        fprintf(stderr, "usage: %s qnx|naive [none|kill|segv|hang|leak|hog] [inject_at_s]\n       %s serve [port] [index.html]\n",
+                argv[0], argv[0]);
+        return 1;
+    }
+    const char *name = getenv("TD_SHM") ? getenv("TD_SHM") : "/td_state";
+    shm_unlink(name);
+    int fd = shm_open(name, O_CREAT | O_RDWR | O_TRUNC, 0600);
+    if (fd < 0 || ftruncate(fd, sizeof(shared_t)) < 0) { perror("shm"); return 1; }
+    S = mmap(NULL, sizeof(shared_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (S == MAP_FAILED) { perror("mmap"); return 1; }
+    memset(S, 0, sizeof *S);
+
+    if (is_serve) {
+        serve(argc > 2 ? atoi(argv[2]) : 8080, argc > 3 ? argv[3] : "/tmp/index.html");
+        return 0;
+    }
+    int qnx = !strcmp(argv[1], "qnx");
+    int fault = F_NONE;
+    if (argc > 2) {
+        fault = -1;
+        for (int i = 0; i <= F_HOG; i++) if (!strcmp(argv[2], fault_name[i])) fault = i;
+        if (fault < 0) { fprintf(stderr, "unknown fault %s\n", argv[2]); return 1; }
+    }
+    double at = argc > 3 ? atof(argv[3]) : 8.0;
+    run_mission_forked(qnx, fault, at);
     shm_unlink(name);
     return 0;
 }
