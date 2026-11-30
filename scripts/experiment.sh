@@ -8,8 +8,8 @@ N=${1:-10}
 [ $# -gt 0 ] && shift
 MODES=${*:-"naive rt rt_sup rt_backup qnx qnx_noest qnx_nocrc"}
 chmod +x /tmp/touchdown
-# condition = fault noise_scale dropout_probability
-CONDS="none:1:0.01 none:3:0.10 kill:1:0.01 hang:1:0.01 bug:1:0.01 corrupt:1:0.01 kill:3:0.10 hang:3:0.10 bug:3:0.10"
+# condition = fault:noise_scale:dropout_probability  (override with the CONDS environment variable)
+CONDS=${CONDS:-"none:1:0.01 none:3:0.10 kill:1:0.01 hang:1:0.01 bug:1:0.01 corrupt:1:0.01 kill:3:0.10 hang:3:0.10 bug:3:0.10"}
 OUT=/tmp/results.csv
 [ -f $OUT ] || echo "mode,fault,noise_scale,dropout_p,trial,fault_at_s,x0,z0,vz0,outcome,touchdown_vz,restarts,recovery_ms,max_jitter_us,jitter_misses,wcet_us,loop_us,crc_rejects,dropouts" > $OUT
 echo "experiment: $N trials per cell, modes: $MODES"

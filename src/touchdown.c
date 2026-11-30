@@ -14,7 +14,7 @@
  * Shared memory is now only for telemetry (written by the sim, read after the run), the event log,
  * and a few single-writer flags.
  *
- * Usage: touchdown qnx|naive [none|kill|segv|hang|leak|hog|bug|corrupt] [inject_at_sim_seconds]
+ * Usage: touchdown qnx|naive [none|kill|segv|hang|leak|hog|bug|corrupt|double] [inject_at_sim_seconds]
  *        touchdown serve [port] [dashboard.html]   (web server: GET / , /run?mode=..&fault=..&at=.. , /last)
  *        touchdown bench qnx|naive FAULT N          (N missions with randomised start and fault time; recovery-latency summary)
  * Educational simulation only. Not flight software. */
@@ -58,8 +58,8 @@ static const char *mode_desc[M_NMODES] = {
     "QNX without the estimator (raw noisy sensors)",
     "QNX without CRC / sequence checks" };
 static int mode_from_name(const char *n) { for (int i = 0; i < M_NMODES; i++) if (!strcmp(n, mode_name[i])) return i; return -1; }
-enum { F_NONE, F_KILL, F_SEGV, F_HANG, F_LEAK, F_HOG, F_BUG, F_CORRUPT };
-static const char *fault_name[] = { "none", "kill", "segv", "hang", "leak", "hog", "bug", "corrupt" };
+enum { F_NONE, F_KILL, F_SEGV, F_HANG, F_LEAK, F_HOG, F_BUG, F_CORRUPT, F_DOUBLE };
+static const char *fault_name[] = { "none", "kill", "segv", "hang", "leak", "hog", "bug", "corrupt", "double" };
 
 #define NEVENTS 32
 typedef struct { double t; char msg[128]; } event_t;
@@ -319,6 +319,14 @@ static void role_chaos(int fault, double at) {
     if (S->landed) return;
     event("CHAOS: inject %s", fault_name[fault]);
     if (fault == F_KILL) kill(S->pid[R_PRIMARY], SIGKILL);
+    else if (fault == F_DOUBLE) {           /* primary hangs now (monitor fails over); 3 s later the controller then in command is killed */
+        S->inject = F_HANG;
+        while (!S->landed && S->plant.t < at + 3.0) usleep(10000);
+        if (S->landed) return;
+        int victim = S->active ? R_BACKUP : R_PRIMARY;
+        event("CHAOS: second fault, %s killed", role_name[victim]);
+        if (S->pid[victim] > 0) kill(S->pid[victim], SIGKILL);
+    }
     else if (fault == F_HOG) {
         for (int i = 0; i < 4; i++) if (fork() == 0) { for (;;) { } }
     } else S->inject = fault;
@@ -537,7 +545,7 @@ static void serve(int port, const char *html_path) {
             int qnx = M_FULL;
             for (int i = 0; i < M_NMODES; i++) { char key[40]; snprintf(key, sizeof key, "mode=%s&", mode_name[i]); if (strstr(path, key)) qnx = i; }
             int fault = F_NONE;
-            for (int i = 0; i <= F_CORRUPT; i++) {
+            for (int i = 0; i <= F_DOUBLE; i++) {
                 char key[32]; snprintf(key, sizeof key, "fault=%s", fault_name[i]);
                 if (strstr(path, key)) fault = i;
             }
@@ -560,7 +568,7 @@ int main(int argc, char **argv) {
     int is_serve = argc > 1 && !strcmp(argv[1], "serve");
     int is_bench = argc > 4 && !strcmp(argv[1], "bench");
     if (argc < 2 || (!is_serve && !is_bench && mode_from_name(argv[1]) < 0)) {
-        fprintf(stderr, "usage: %s MODE [none|kill|segv|hang|leak|hog|bug|corrupt] [inject_at_s]\n       %s serve [port] [index.html]\n       %s bench MODE FAULT N [csvheader]\n"
+        fprintf(stderr, "usage: %s MODE [none|kill|segv|hang|leak|hog|bug|corrupt|double] [inject_at_s]\n       %s serve [port] [index.html]\n       %s bench MODE FAULT N [csvheader]\n"
                 "MODE: naive rt rt_sup rt_backup qnx qnx_noest qnx_nocrc.  Env: TD_NOISE=scale (default 1), TD_DROPOUT=probability (default 0.01)\n",
                 argv[0], argv[0], argv[0]);
         return 1;
@@ -582,7 +590,7 @@ int main(int argc, char **argv) {
     if (is_bench) {
         int bq = mode_from_name(argv[2]), bf = -1;
         if (bq < 0) { fprintf(stderr, "unknown mode %s\n", argv[2]); return 1; }
-        for (int i = 0; i <= F_CORRUPT; i++) if (!strcmp(argv[3], fault_name[i])) bf = i;
+        for (int i = 0; i <= F_DOUBLE; i++) if (!strcmp(argv[3], fault_name[i])) bf = i;
         if (bf < 0) { fprintf(stderr, "unknown fault %s\n", argv[3]); return 1; }
         bench(bq, bf, atoi(argv[4]), argc > 5);
         shm_unlink(name);
@@ -592,7 +600,7 @@ int main(int argc, char **argv) {
     int fault = F_NONE;
     if (argc > 2) {
         fault = -1;
-        for (int i = 0; i <= F_CORRUPT; i++) if (!strcmp(argv[2], fault_name[i])) fault = i;
+        for (int i = 0; i <= F_DOUBLE; i++) if (!strcmp(argv[2], fault_name[i])) fault = i;
         if (fault < 0) { fprintf(stderr, "unknown fault %s\n", argv[2]); return 1; }
     }
     double at = argc > 3 ? atof(argv[3]) : 8.0;

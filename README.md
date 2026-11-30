@@ -93,32 +93,33 @@ Faults: `none kill segv hang leak hog bug corrupt`.
 Host-side tests (normal PC, gcc, no QNX needed): `gcc -O2 -o sim_host test/sim_host.c -lm && ./sim_host`; `test/ctrl_sweep.c` compares the two controllers on 300 random starts (primary landed 253, backup 287; the backup was tuned on a different set); `test/env_test.c` checks the safety envelope (0 false alarms in 300 healthy flights, 98 of 100 landings after a silent zero-thrust bug).
 The IPC layer in `src/ipc.h` has a Linux stand-in so the program logic can be tested on a normal PC; QNX is the real target.
 
-## Fault-resilience ablation study (QNX, 630 trials)
+## Fault-resilience ablation study (QNX, 730 trials)
 
-Seven architectures were flown on identical random scenarios (same start positions, descent speeds and fault times) under nine conditions: no fault, degraded sensors alone (3x noise, 10% dropouts), kill, hang, silent bug, corrupt bus, and kill/hang/bug each combined with degraded sensors. 10 trials per cell, QNX 8.0 in QEMU. Full per-cell tables with 95% Wilson intervals: [`docs/ablation-results.md`](docs/ablation-results.md). Raw rows: `results/qnx/results.csv`. Reproduce: `scripts/experiment.sh`, then `tools/analyze.py`.
+Seven architectures were flown on identical random scenarios (same start positions, descent speeds and fault times) under eleven conditions: no fault, degraded sensors alone (3x noise, 10% dropouts), kill, hang, silent bug, corrupt bus, kill/hang/bug each combined with degraded sensors, and a double fault (primary hangs and the monitor fails over; 3 s later the backup now in command is killed) with clean and with degraded sensors. The double fault was run on five of the seven architectures (not on the two "minus" variants). 10 trials per cell, QNX 8.0 in QEMU. Full per-cell tables with 95% Wilson intervals: [`docs/ablation-results.md`](docs/ablation-results.md). Raw rows: `results/qnx/results.csv`. Reproduce: `scripts/experiment.sh`, then `tools/analyze.py`.
 
-| Architecture | Landed, 70 faulted trials | Landed, 20 no-fault trials |
-|---|---|---|
-| naive | 0 | 20 |
-| + RT scheduling only | 0 | 20 |
-| + supervisor restart | 20 (kill only) | 20 |
-| + independent backup and monitor (no restart) | 70 | 19 |
-| full architecture | 70 | 19 |
-| full, estimator removed | 69 | 18 |
-| full, CRC/sequence checks removed | 60 | 19 |
+| Architecture | Landed, 70 single-fault trials | Landed, 20 double-fault trials | Landed, 20 no-fault trials |
+|---|---|---|---|
+| naive | 0 | 0 | 20 |
+| + RT scheduling only | 0 | 0 | 20 |
+| + supervisor restart | 20 (kill only) | 0 | 20 |
+| + independent backup and monitor (no restart) | 70 | 0 | 19 |
+| full architecture | 70 | 20 | 19 |
+| full, estimator removed | 69 | not run | 18 |
+| full, CRC/sequence checks removed | 60 | not run | 19 |
 
 What the data supports:
 - Real-time scheduling alone did not rescue a single faulted flight. Its value here is that the monitor and supervisor keep running on time.
 - A supervisor restart fixes a dead process (kill) but not a hang, a silent bug or a corrupt bus.
 - The independent backup with the monitor is the layer that rescues hang, silent bug and corrupt-bus faults, including with degraded sensors.
+- Redundancy needs both layers: when a second fault hit the backup after it took over, the backup-plus-monitor architecture without a supervisor landed 0 of 20, while the full architecture (the supervisor restarted the backup within about 11 ms) landed 20 of 20.
 - CRC and sequence checks matter: with them the corrupt-bus fault was caught about 58 ms after injection and 10 of 10 flights landed; without them the monitor noticed only after the vehicle left its safety envelope (median 6.6 s) and 0 of 10 landed.
 - Median recovery: kill 11 ms (supervisor restart) or 58 ms (monitor failover); hang 56-58 ms; corrupt bus 58 ms; silent bug about 1.56 s (the time for the vehicle to leave its safety envelope).
 - The CRC checks cost about 34 us of the roughly 82 us sensor-to-command loop in this setup, and the estimator about 0.3 us of compute per tick (virtual time).
 
 What it does not show, and limits:
-- The supervisor restart did not improve landing outcomes once the backup was present. Its value would be restoring redundancy after a first failure; a double-fault experiment (primary fails, then the backup) has not been run.
+- For single faults the supervisor restart did not improve landing outcomes once the backup was present; its value shows only in the double-fault test. We did not test faults that hit the restarted process again, simultaneous faults, or more than two faults.
 - Differences of one or two flights (for example 10/10 against 9/10 or 8/10) are inside the 95% intervals at 10 trials per cell. We do not claim the estimator improves landing rate. Its measured benefit is lower estimation error on the host test (`test/est_error.c`), not a landing-rate difference.
-- In the no-fault, degraded-sensor cell the primary-only architectures landed 10 of 10 while the architectures with the monitor and backup landed 9 of 10 (8 of 10 without the estimator). The cause has not been established yet and is being investigated; it may be a monitor false alarm followed by a flight on the backup controller, which is less robust on some starts.
+- In the no-fault, degraded-sensor cell the primary-only architectures landed 10 of 10 while the architectures with the monitor and backup landed 9 of 10 (8 of 10 without the estimator). We checked the raw rows: it is not a monitor false alarm (no failover happened in any of those flights). The crashed flight, trial 7, touched down at 4.01 m/s against the 4.0 m/s soft-landing limit; the primary-only architectures landed the same scenario at 3.12 m/s. The primary's mean touchdown speed is already about 3.1-3.4 m/s, so the margin to the limit is thin and 3x noise pushes an occasional flight over it. The noise draws also differ between architectures with and without the monitor (the monitor's sensor reads consume random numbers from the same generator), so this scenario did not see identical noise in every architecture. We treat it as a thin-landing-margin limit of the primary controller under heavy noise, not as an architecture defect.
 - Times are QEMU virtual-clock times (one emulated nanosecond per instruction), not hardware latency. Single machine. Sensor noise values are illustrative.
 
 ## Sensor realism, estimator and packet integrity

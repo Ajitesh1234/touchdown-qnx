@@ -31,7 +31,16 @@ def cond_name(fault, noise, drop):
 def main():
     if len(sys.argv) < 2:
         print(__doc__); return 1
-    rows = list(csv.DictReader(open(sys.argv[1], newline="")))
+    raw = list(csv.DictReader(open(sys.argv[1], newline="")))
+    seen, rows, dup = set(), [], 0
+    for r in raw:                       # a cell run twice by accident must not be counted twice: keep the first row
+        k = (r["mode"], r["fault"], r["noise_scale"], r["dropout_p"], r["trial"])
+        if k in seen:
+            dup += 1
+            continue
+        seen.add(k); rows.append(r)
+    if dup:
+        print("note: ignored %d duplicate rows (same mode/fault/noise/dropout/trial)" % dup)
     cells = OrderedDict()
     for r in rows:
         key = (r["mode"], cond_name(r["fault"], float(r["noise_scale"]), float(r["dropout_p"])))
