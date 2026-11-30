@@ -12,12 +12,24 @@ set "TMPDIR=D:\tmp"
 echo [1/3] Building touchdown...
 call build.bat touchdown -lm -lsocket
 if errorlevel 1 goto buildfail
+echo [1b/3] Building the resource-manager demo (optional; the main program does not depend on it)...
+if exist build\rocket_rm del build\rocket_rm
+if exist build\rocket_ctl del build\rocket_ctl
+call build.bat rocket_rm -lm
+if errorlevel 1 echo WARNING: rocket_rm did not build. Paste the lines above into the chat. Continuing without it.
+call build.bat rocket_ctl -lm
+if errorlevel 1 echo WARNING: rocket_ctl did not build. Paste the lines above into the chat. Continuing without it.
 echo [2/3] Starting the VM in a new window. Waiting 100 s for it to come up...
 start "QNX VM" cmd /c vm.bat
 timeout /t 100 /nobreak >nul
 echo [3/3] Copying files in. Type the password  root  when asked.
 scp -P 2222 -o Ciphers=aes128-ctr -o MACs=hmac-sha2-256 -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL build\touchdown web\index.html scripts\matrix.sh scripts\trials.sh scripts\experiment.sh scripts\trace.sh root@localhost:/tmp/
 if errorlevel 1 goto copyfail
+if not exist build\rocket_rm goto skiprm
+if not exist build\rocket_ctl goto skiprm
+echo Copying the resource-manager demo. Type the password  root  again.
+scp -P 2222 -o Ciphers=aes128-ctr -o MACs=hmac-sha2-256 -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL build\rocket_rm build\rocket_ctl scripts\rm_demo.sh root@localhost:/tmp/
+:skiprm
 echo.
 echo DONE. Now:
 echo   1. Click the VM window, press Ctrl+A then X to quit it.
@@ -27,6 +39,7 @@ echo        /tmp/touchdown serve 8080 /tmp/index.html     (then open http://loca
 echo        sh /tmp/matrix.sh                             (11 fault cases)
 echo        sh /tmp/trials.sh                             (repeat trials with recovery latency)
 echo        sh /tmp/experiment.sh 10                      (ablation study, writes /tmp/results.csv)
+echo        sh /tmp/rm_demo.sh                            (resource manager: /dev/rocket/imu and /dev/rocket/gimbal)
 echo        sh /tmp/trace.sh                              (kernel trace of a kill and recovery)
 goto end
 :buildfail

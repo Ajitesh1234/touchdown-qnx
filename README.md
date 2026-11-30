@@ -31,9 +31,10 @@ Same code, same fault, same moment (a `kill` of the flight controller 8 s into t
 | Process isolation + `fork`/`waitpid` supervision | `src/touchdown.c` | Each role is its own process; a crash cannot corrupt another. The supervisor restarts dead roles. |
 | `mlockall` | `rt_prio` | Keeps real-time processes' memory resident. |
 | **`tracelogger` / `traceprinter`** kernel tracing | `scripts/trace.sh`, `tools/trace_summary.py`, `docs/trace-kill-recovery.md` | The kernel's own record of a kill and recovery (kill to dead thread 0.55 ms, replacement process started 11 ms after the kill, priorities confirmed). |
+| **Resource manager**: `dispatch_create`, `resmgr_attach`, `iofunc_*`, `devctl` | `src/rocket_rm.c`, `src/rocket_dev.h`, `src/rocket_ctl.c`, `scripts/rm_demo.sh` | The simulated hardware appears as `/dev/rocket/imu` (read-only) and `/dev/rocket/gimbal` (write-only), so a client talks to it with plain `open`/`read`/`write`/`devctl`, like a real driver. A full landing was flown through these device files (see below). |
 | `pidin`, `slog2info` | development | Verifying actual priorities and system state. |
 
-Planned: a resource manager exposing the simulated sensors and engine as device files, restricted process privileges.
+Planned: restricted process privileges (`procmgr_ability`).
 
 ## Architecture
 
@@ -85,6 +86,7 @@ Tested with: **QNX Software Development Platform 8.0** on Windows, target `x86_6
    - `sh /tmp/matrix.sh`: 11 fault cases, compact report.
    - `sh /tmp/trials.sh`: repeat trials with recovery latency.
    - `sh /tmp/experiment.sh 10`: the ablation study (writes `/tmp/results.csv`; `get_results.bat` copies it out, then `python tools\analyze.py results\qnx\results.csv docs\ablation-results.md`).
+   - `sh /tmp/rm_demo.sh`: the resource manager demo (`prepare.bat` builds `rocket_rm` and `rocket_ctl` too).
    - `sh /tmp/trace.sh`: kernel trace of a kill and recovery (then `trace_get.bat`, `trace_print.bat`, `tools/trace_summary.py`).
 
 Command-line runs without the dashboard: `/tmp/touchdown qnx kill 8`, `/tmp/touchdown naive kill 8` (mode, fault, injection time in simulated seconds); `/tmp/touchdown bench qnx hang 10`.
@@ -122,6 +124,22 @@ What it does not show, and limits:
 - In the no-fault, degraded-sensor cell the primary-only architectures landed 10 of 10 while the architectures with the monitor and backup landed 9 of 10 (8 of 10 without the estimator). We checked the raw rows: it is not a monitor false alarm (no failover happened in any of those flights). The crashed flight, trial 7, touched down at 4.01 m/s against the 4.0 m/s soft-landing limit; the primary-only architectures landed the same scenario at 3.12 m/s. The primary's mean touchdown speed is already about 3.1-3.4 m/s, so the margin to the limit is thin and 3x noise pushes an occasional flight over it. The noise draws also differ between architectures with and without the monitor (the monitor's sensor reads consume random numbers from the same generator), so this scenario did not see identical noise in every architecture. We treat it as a thin-landing-margin limit of the primary controller under heavy noise, not as an architecture defect.
 - Times are QEMU virtual-clock times (one emulated nanosecond per instruction), not hardware latency. Single machine. Sensor noise values are illustrative.
 
+## Resource manager: the hardware as device files
+
+`rocket_rm` is a QNX resource manager that serves two device nodes. A read of `/dev/rocket/imu` returns one sensor packet (noisy, may drop out, with sequence number, timestamp and CRC-32). A write to `/dev/rocket/gimbal` takes a CRC-sealed command packet, or plain text such as `0.6 0.01` from the shell. `devctl` returns counters and ground truth, and resets the descent. The plant advances lazily to the current time on every request, so the manager needs no thread or timer. `rocket_ctl` is an ordinary client that uses only `open`, `read`, `write` and `devctl`.
+
+Run on QNX 8.0 in QEMU (`sh /tmp/rm_demo.sh`):
+```
+c-w--w--w-  1 root root 0, 1 gimbal          (write-only node)
+cr--r--r--  1 root root 0, 1 imu             (read-only node)
+write good packet  : accepted
+write corrupt pkt  : rejected, as it should be (errno 77 Bad message)
+write stale seq    : rejected, as it should be
+SELFTEST PASSED
+RESULT LANDED via /dev/rocket/*  t=22.38 vz=-2.98 vx=-1.85 x=8.5  imu_reads=2251 gimbal_writes=2251 crc_rejects=0 dropouts_seen=21 bad_reads=0 worst_loop_us=81
+```
+Limits: this is a separate demonstration; the fault-injection experiments above still use the message-passing path between `sim` and the controllers. The resource manager ran at the default priority (10) in this demo. Timings are virtual-clock times in QEMU.
+
 ## Sensor realism, estimator and packet integrity
 
 - **Noisy sensors.** The sim does not hand controllers the exact state. `src/noise.h` adds Gaussian noise (altitude 0.4 m, vertical speed 0.1 m/s, lateral 0.6 m, tilt 0.002 rad, gyro 0.003 rad/s), a drifting gyro bias and 1% packet dropouts. These values are illustrative, not from a real sensor datasheet.
@@ -133,7 +151,7 @@ What it does not show, and limits:
 ## Repository layout
 
 ```
-src/        touchdown.c (main program), ipc.h (QNX message passing + host stand-in), booster.h (physics + controllers),
+src/        touchdown.c (main program), rocket_rm.c / rocket_ctl.c / rocket_dev.h (resource manager and client), ipc.h (QNX message passing + host stand-in), booster.h (physics + controllers),
             noise.h (sensor model), estimator.h, pkt.h (CRC-32, RNG),
             flight1.c, jitter.c, tcp_hello.c (earlier experiments)
 web/        index.html (dashboard)
