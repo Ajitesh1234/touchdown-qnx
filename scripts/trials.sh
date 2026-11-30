@@ -7,12 +7,12 @@ chmod +x /tmp/touchdown
 echo "=== TRIALS REPORT BEGIN ==="
 uname -a
 df -h /data | tail -1
-for f in kill segv hang leak hog bug; do
+for f in kill segv hang leak hog bug corrupt; do
   rm -rf /data/var/dumper/*
   /tmp/touchdown bench qnx $f 10 > /tmp/bench.txt 2>&1
   grep -E "SUMMARY|CRASHED|TIMEOUT" /tmp/bench.txt
 done
-for f in kill segv bug; do
+for f in kill segv bug corrupt; do
   rm -rf /data/var/dumper/*
   /tmp/touchdown bench naive $f 5 > /tmp/bench.txt 2>&1
   grep -E "SUMMARY" /tmp/bench.txt

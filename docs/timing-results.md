@@ -104,6 +104,31 @@ How to read the rows:
 Limits: 10 trials per fault is a small sample, so min/max are indicative, not statistics. All times are virtual (QEMU `-icount`), not hardware latency. One run of one machine.
 Naive worst jitter of about 4.6 ms is the same loop without real-time priorities; we measured it but did not investigate the exact scheduler cause.
 
+## 3d. With sensor noise, estimator, CRC and the `corrupt` fault (13-case matrix and 10-trial runs on QNX)
+
+Same QNX 8.0 / QEMU `-icount` setup. Controllers now fly on noisy, sometimes missing sensor data through the estimator, and every message is CRC-checked.
+
+- **Matrix (13 cases, `scripts/matrix.sh`):** every QNX case landed (none, kill, segv, hang, leak, hog, bug, corrupt). Naive crashed on kill, segv, bug and corrupt.
+  Naive crash speeds were 38.4 m/s (kill, segv, corrupt) and 145.6 m/s (bug).
+- **Trials (`scripts/trials.sh`):** QNX landed 70 of 70 (10 per fault, 7 faults). Naive crashed 20 of 20 (5 each on kill, segv, bug, corrupt).
+
+| Fault (QNX, 10 trials) | Landed | Recovery ms (min / median / max) |
+|---|---|---|
+| kill | 10/10 | 8 / 11 / 11 |
+| segv | 10/10 | 8 / 11 / 11 |
+| hang | 10/10 | 52 / 57 / 59 |
+| leak | 10/10 | 649 / 660 / 660 |
+| hog | 10/10 | n/a |
+| silent bug | 10/10 | 1024 / 1592 / 1789 |
+| corrupt (bad CRC on primary commands) | 10/10 | 51 / 57 / 59 |
+
+`corrupt`: the sim dropped the corrupted packets (5 rejected before the monitor switched over), the primary's heartbeat went stale, and the monitor switched to the backup after about 50 ms. In naive mode the same corruption was rejected 1223 times and the vehicle crashed.
+
+**New timing metrics (virtual time).** Worst-case estimator plus control computation per tick: 0.7 us (3.1 us in the leak and bug runs). Worst sensor-to-command loop (read, compute, send, acknowledged): about 80 us in QNX mode, 160-370 us in naive mode.
+Worst sim tick: under 4 us. Age of the backup's last command when the monitor switched: 10 ms, one control period.
+Caveat: with `-icount shift=0` the virtual clock advances one nanosecond per executed instruction, so these figures count instructions in the emulated CPU. They show relative cost and ordering, not real CPU time or hardware latency.
+Sensor dropouts per mission were about 50 to 145 depending on how long the flight lasted (1% of packets).
+
 ## 4. Dashboard A/B run (kill at 8 s, interval-jitter metric)
 
 | | qnx | naive |

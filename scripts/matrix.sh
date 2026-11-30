@@ -6,7 +6,7 @@ echo "=== MATRIX REPORT BEGIN ==="
 uname -a
 rm -rf /data/var/dumper/*
 df -h /data | tail -1
-for args in "qnx none" "naive none" "qnx kill" "naive kill" "qnx segv" "naive segv" "qnx hang" "qnx leak" "qnx hog" "qnx bug" "naive bug"; do
+for args in "qnx none" "naive none" "qnx kill" "naive kill" "qnx segv" "naive segv" "qnx hang" "qnx leak" "qnx hog" "qnx bug" "naive bug" "qnx corrupt" "naive corrupt"; do
   rm -rf /data/var/dumper/*
   echo "--- touchdown $args 8"
   /tmp/touchdown $args 8 > /tmp/out.txt 2>&1

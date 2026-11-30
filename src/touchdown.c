@@ -14,7 +14,7 @@
  * Shared memory is now only for telemetry (written by the sim, read after the run), the event log,
  * and a few single-writer flags.
  *
- * Usage: touchdown qnx|naive [none|kill|segv|hang|leak|hog|bug] [inject_at_sim_seconds]
+ * Usage: touchdown qnx|naive [none|kill|segv|hang|leak|hog|bug|corrupt] [inject_at_sim_seconds]
  *        touchdown serve [port] [dashboard.html]   (web server: GET / , /run?mode=..&fault=..&at=.. , /last)
  *        touchdown bench qnx|naive FAULT N          (N missions with randomised start and fault time; recovery-latency summary)
  * Educational simulation only. Not flight software. */
@@ -39,11 +39,27 @@
 #include <netinet/in.h>
 #include "booster.h"
 #include "ipc.h"
+#include "pkt.h"
+#include "noise.h"
+#include "estimator.h"
 
 enum { R_SIM, R_PRIMARY, R_BACKUP, R_MONITOR, R_CHAOS, R_COUNT };
 static const char *role_name[R_COUNT] = { "sim", "primary", "backup", "monitor", "chaos" };
-enum { F_NONE, F_KILL, F_SEGV, F_HANG, F_LEAK, F_HOG, F_BUG };
-static const char *fault_name[] = { "none", "kill", "segv", "hang", "leak", "hog", "bug" };
+/* Architecture modes, cumulative layers used for the ablation study. "qnx" is the full architecture.
+ * Estimator and integrity checks are ON in every mode except the two "minus" modes at the end. */
+enum { M_NAIVE, M_RT, M_RT_SUP, M_RT_BACKUP, M_FULL, M_FULL_NOEST, M_FULL_NOCRC, M_NMODES };
+static const char *mode_name[M_NMODES] = { "naive", "rt", "rt_sup", "rt_backup", "qnx", "qnx_noest", "qnx_nocrc" };
+static const char *mode_desc[M_NMODES] = {
+    "NAIVE (no priorities, no monitor, no restart)",
+    "RT scheduling only",
+    "RT scheduling + supervisor restart",
+    "RT scheduling + independent backup + monitor (no restart)",
+    "QNX (RT priorities, backup, monitor, supervisor)",
+    "QNX without the estimator (raw noisy sensors)",
+    "QNX without CRC / sequence checks" };
+static int mode_from_name(const char *n) { for (int i = 0; i < M_NMODES; i++) if (!strcmp(n, mode_name[i])) return i; return -1; }
+enum { F_NONE, F_KILL, F_SEGV, F_HANG, F_LEAK, F_HOG, F_BUG, F_CORRUPT };
+static const char *fault_name[] = { "none", "kill", "segv", "hang", "leak", "hog", "bug", "corrupt" };
 
 #define NEVENTS 32
 typedef struct { double t; char msg[128]; } event_t;
@@ -64,8 +80,16 @@ typedef struct {
     volatile int active;               /* which command slot the sim obeys (telemetry copy; sim is the only writer) */
     volatile int sim_pid, sim_chid;    /* where clients find the sim's channel (published once, by the sim) */
 
+    volatile uint64_t crc_rejects;     /* command packets the sim discarded (bad CRC or stale sequence) */
+    volatile uint64_t sensor_dropouts; /* sensor packets the sim dropped on purpose (noise model) */
+    volatile unsigned rx_bad[3];       /* replies a client rejected (bad CRC / stale seq / dropout), per client */
+    volatile double wcet_us[2];        /* worst-case time of one estimator + control computation, per controller */
+    volatile double loop_us[2];        /* worst-case sensor-read to command-acknowledged time, per controller */
+    volatile double sim_tick_us;       /* worst-case time the sim spends on one 1 kHz tick */
+    volatile int backup_age_ms;        /* age of the backup's command at the moment of the switch */
+
     volatile int inject;               /* fault code for the primary to act on */
-    int qnx_mode;
+    int mode, f_rt, f_sup, f_mon, f_est, f_crc;   /* architecture mode and the feature flags derived from it */
     pid_t pid[R_COUNT];
     volatile int restarts;
     volatile unsigned ev_n;
@@ -90,7 +114,7 @@ static void event(const char *fmt, ...) {
     va_end(ap);
 }
 
-/* Real-time scheduling is applied only in qnx mode, and only on QNX. */
+/* Real-time scheduling is applied only in modes with RT scheduling, and only on QNX. */
 static void set_sched(int policy, int prio) {
 #ifdef __QNX__
     struct sched_param sp; sp.sched_priority = prio;
@@ -100,7 +124,7 @@ static void set_sched(int policy, int prio) {
 #endif
 }
 static void rt_prio(int prio) {
-    if (!S->qnx_mode) return;
+    if (!S->f_rt) return;
     set_sched(SCHED_FIFO, prio);
 #ifdef __QNX__
     mlockall(MCL_CURRENT | MCL_FUTURE);
@@ -118,8 +142,12 @@ static void record_sample(const booster_t *p, int act) {
 /* ---- protocol between sim (server) and clients ---- */
 enum { M_GET = 1, M_SET, M_MON };
 enum { A_NONE = 0, A_SWITCH };
-typedef struct { uint64_t seq; int type, idx, action; cmd_t cmd; } req_t;
-typedef struct { uint64_t seq; meas_t m; int active, age0_ms, cmd0_ok, landed; } rep_t;
+/* Every message carries: a monotonic sequence number, a monotonic timestamp and a CRC-32 over the whole struct (crc field = 0 while computing). */
+typedef struct { uint64_t seq; int64_t ts; uint32_t crc; int type, idx, action, src; cmd_t cmd; } req_t;
+typedef struct { uint64_t seq; int64_t ts; uint32_t crc; meas_t m; int active, age0_ms, cmd0_ok, landed, valid; } rep_t;
+static uint32_t req_crc(const req_t *r) { req_t t = *r; t.crc = 0; return crc32_buf(&t, sizeof t); }
+static uint32_t rep_crc(const rep_t *r) { rep_t t = *r; t.crc = 0; return crc32_buf(&t, sizeof t); }
+static int g_corrupt_tx;            /* fault model: this process's outgoing command packets get a bit flipped after sealing */
 
 static void role_sim(void) {
     rt_prio(60);
@@ -127,12 +155,15 @@ static void role_sim(void) {
     cmd_t cmd[2] = { { 0, 0 }, { 0, 0 } };
     int active = 0;
     long age[2] = { 0, 0 };                       /* ms (sim time) since each controller last sent a command */
-    int chid = ipc_server_open(S->qnx_mode ? 60 : -1);
+    int chid = ipc_server_open(S->f_rt ? 60 : -1);
     if (chid < 0) { perror("ipc_server_open"); return; }
     S->sim_pid = getpid();
     S->sim_chid = chid;
     union { req_t r; char pad[256]; } in;
     int64_t prev = 0;
+    uint64_t last_seq[4] = { 0, 0, 0, 0 };
+    sensor_t sensor; sensor_init(&sensor, 20241130u);
+    meas_t last_good; booster_measure(&b, &last_good);
     record_sample(&b, 0);
     while (!b.landed && b.t < 120.0) {
         int token = 0;
@@ -140,6 +171,7 @@ static void role_sim(void) {
         if (kind < 0) break;
         if (kind == IPC_TICK) {
             int64_t n = ipc_now_ns();
+            int64_t tk0 = n;
             if (prev && S->ticks > 200) {
                 double j = fabs((n - prev) / 1000.0 - 1000.0);
                 if (j > S->sim_max_jit_us) S->sim_max_jit_us = j;
@@ -151,16 +183,25 @@ static void role_sim(void) {
             S->plant = b; S->active = active;     /* telemetry copy */
             S->ticks++;
             if (S->ticks % 50 == 0) record_sample(&b, active);
+            { double us = (ipc_now_ns() - tk0) / 1000.0; if (S->ticks > 200 && us > S->sim_tick_us) S->sim_tick_us = us; }
             continue;
         }
         rep_t rep; memset(&rep, 0, sizeof rep);
         rep.seq = in.r.seq;
-        if (in.r.type == M_SET && in.r.idx >= 0 && in.r.idx < 2) { cmd[in.r.idx] = in.r.cmd; age[in.r.idx] = 0; }
-        if (in.r.type == M_MON && in.r.action == A_SWITCH) active = 1;
-        booster_measure(&b, &rep.m);
+        int src = in.r.src >= 0 && in.r.src < 4 ? in.r.src : 3;
+        int good = !S->f_crc || (in.r.crc == req_crc(&in.r) && in.r.seq > last_seq[src]);   /* integrity + freshness check */
+        if (good) last_seq[src] = in.r.seq;
+        else { if (S->crc_rejects++ == 0) event("SIM: bad CRC / stale sequence on %s packet, dropped", in.r.src == 0 ? "primary" : in.r.src == 1 ? "backup" : "monitor"); }
+        if (good && in.r.type == M_SET && in.r.idx >= 0 && in.r.idx < 2) { cmd[in.r.idx] = in.r.cmd; age[in.r.idx] = 0; }
+        if (good && in.r.type == M_MON && in.r.action == A_SWITCH && !active) { active = 1; S->backup_age_ms = (int)age[1]; }
+        booster_t tb = b; meas_t truth; booster_measure(&tb, &truth);
+        rep.valid = sensor_read(&sensor, &truth, 0.01, &rep.m);   /* noisy, may drop out */
+        if (!rep.valid) { rep.m = last_good; S->sensor_dropouts++; } else last_good = rep.m;
         rep.active = active; rep.landed = b.landed;
         rep.age0_ms = (int)age[0];
         rep.cmd0_ok = isfinite(cmd[0].throttle) && isfinite(cmd[0].gimbal);
+        rep.ts = ipc_now_ns();
+        rep.crc = rep_crc(&rep);
         ipc_server_reply(token, &rep, sizeof rep);
     }
     S->plant = b; S->active = active;
@@ -170,10 +211,21 @@ static void role_sim(void) {
 
 static int client_call(int slot, uint64_t *seq, int type, int idx, int action, const cmd_t *c, rep_t *rep) {
     req_t rq; memset(&rq, 0, sizeof rq);
-    rq.seq = ++*seq; rq.type = type; rq.idx = idx; rq.action = action;
+    rq.seq = ++*seq; rq.ts = ipc_now_ns(); rq.type = type; rq.idx = idx; rq.action = action; rq.src = slot;
     if (c) rq.cmd = *c;
-    (void)slot;
-    return ipc_client_call(&rq, sizeof rq, rep, sizeof *rep);
+    rq.crc = req_crc(&rq);
+    if (g_corrupt_tx && type == M_SET) ((unsigned char *)&rq.cmd)[7] ^= 0x40;   /* bit flip in transit, after the CRC was sealed (top exponent bit: throttle becomes huge, then clamps to full) */
+    int r = ipc_client_call(&rq, sizeof rq, rep, sizeof *rep);
+    if (r >= 0 && S->f_crc && (rep->crc != rep_crc(rep) || rep->seq != rq.seq)) { rep->valid = 0; S->rx_bad[slot < 3 ? slot : 2]++; }   /* corrupt or stale reply */
+    else if (r >= 0 && !rep->valid) S->rx_bad[slot < 3 ? slot : 2]++;
+    return r;
+}
+
+/* State used by the controllers: the estimator's output, or (ablation) the last raw sensor packet. */
+static int get_state(est_t *e, const rep_t *rep, int *raw_have, meas_t *out) {
+    if (S->f_est) return est_update(e, rep->valid ? &rep->m : NULL, 0.01, out);
+    if (rep->valid) { *out = rep->m; *raw_have = 1; }
+    return *raw_have;
 }
 
 static int client_connect(int slot) {
@@ -188,9 +240,13 @@ static void role_ctrl(int idx) {
     struct rlimit nocore = { 0, 0 };
     setrlimit(RLIMIT_CORE, &nocore);   /* deliberate crashes must not fill the disk with core dumps */
     if (client_connect(idx) < 0) return;
-    uint64_t seq = 0;
+    uint64_t seq = (uint64_t)(ipc_now_ns() / 1000);   /* sequence starts from the clock so a restarted process is still monotonic */
+    uint64_t seq0 = seq;
     int64_t next = ipc_now_ns();
     int leaking = 0, bugged = 0; size_t leaked = 0;
+    est_t est; memset(&est, 0, sizeof est);       /* each controller runs its own estimator */
+    meas_t em; memset(&em, 0, sizeof em);
+    int raw_have = 0;
     for (;;) {
         next += 10000000;
         sleep_until(next);
@@ -201,6 +257,7 @@ static void role_ctrl(int idx) {
             if (f == F_HANG) { for (;;) { } }
             if (f == F_LEAK) leaking = 1;
             if (f == F_BUG) bugged = 1;      /* silent logic bug: keeps running, commands zero thrust */
+            if (f == F_CORRUPT) g_corrupt_tx = 1;   /* bus fault: outgoing commands are corrupted in transit */
         }
         if (leaking) {                       /* grows 1 MB per cycle; own budget check */
             char *p = malloc(1 << 20);
@@ -208,26 +265,40 @@ static void role_ctrl(int idx) {
             if (!p || leaked > (64u << 20)) abort();   /* memory budget exceeded */
         }
         rep_t rep;
+        int64_t t_loop = ipc_now_ns();
         if (client_call(idx, &seq, M_GET, idx, A_NONE, NULL, &rep) < 0 || rep.landed) break;
+        int64_t t_c0 = ipc_now_ns();
         cmd_t c;
-        if (idx == 0) ctrl_step(&rep.m, &c); else ctrl_backup_step(&rep.m, &c);   /* two independent designs */
+        /* estimator: fuse the noisy packet, or coast if it was lost / failed its checks */
+        if (!get_state(&est, &rep, &raw_have, &em)) continue;
+        if (idx == 0) ctrl_step(&em, &c); else ctrl_backup_step(&em, &c);   /* two independent designs */
         if (idx == 0 && bugged) { c.throttle = 0.0; c.gimbal = 0.0; }
+        double wcet = (ipc_now_ns() - t_c0) / 1000.0;
         if (client_call(idx, &seq, M_SET, idx, A_NONE, &c, &rep) < 0) break;
+        double lp = (ipc_now_ns() - t_loop) / 1000.0;
+        if (seq - seq0 > 40) {                      /* ignore start-up */
+            if (wcet > S->wcet_us[idx]) S->wcet_us[idx] = wcet;
+            if (lp > S->loop_us[idx]) S->loop_us[idx] = lp;
+        }
     }
 }
 
 static void role_monitor(void) {
     rt_prio(56);
     if (client_connect(2) < 0) return;
-    uint64_t seq = 0;
+    uint64_t seq = (uint64_t)(ipc_now_ns() / 1000);
+    est_t est; memset(&est, 0, sizeof est);
+    meas_t em; memset(&em, 0, sizeof em);
+    int raw_have = 0;
     int64_t next = ipc_now_ns();
     for (;;) {
         next += 10000000;
         sleep_until(next);
         rep_t rep;
         if (client_call(2, &seq, M_MON, 0, A_NONE, NULL, &rep) < 0 || rep.landed) break;
+        if (!get_state(&est, &rep, &raw_have, &em)) continue;   /* envelope judged on filtered data */
         if (rep.active != 0) continue;
-        int env = envelope_check(&rep.m);
+        int env = envelope_check(&em);
         const char *why = NULL;
         if (rep.age0_ms > 50) why = "primary heartbeat lost (>50 ms)";
         else if (!rep.cmd0_ok) why = "primary command not finite";
@@ -243,7 +314,7 @@ static void role_monitor(void) {
 }
 
 static void role_chaos(int fault, double at) {
-    if (S->qnx_mode) set_sched(SCHED_RR, 10);   /* faults run at ordinary priority */
+    if (S->f_rt) set_sched(SCHED_RR, 10);   /* faults run at ordinary priority */
     while (!S->landed && S->plant.t < at) usleep(10000);
     if (S->landed) return;
     event("CHAOS: inject %s", fault_name[fault]);
@@ -272,21 +343,25 @@ static pid_t spawn_role(int role, int fault, double at) {
 static int quiet;                                   /* bench mode: no per-mission console output */
 static double g_x0 = 120.0, g_z0 = 1500.0, g_vz0 = -80.0;
 
-static void run_mission(int qnx, int fault, double at) {
+static void run_mission(int mode, int fault, double at) {
     memset(S, 0, sizeof *S);
-    S->qnx_mode = qnx; S->fault = fault; S->at = at;
+    S->mode = mode; S->fault = fault; S->at = at;
+    S->f_rt = mode >= M_RT;
+    S->f_sup = mode == M_RT_SUP || mode >= M_FULL;
+    S->f_mon = mode >= M_RT_BACKUP;
+    S->f_est = mode != M_FULL_NOEST;
+    S->f_crc = mode != M_FULL_NOCRC;
+    int qnx = S->f_sup;                 /* supervisor restarts dead roles */
     booster_init(&S->plant, g_x0, g_z0, g_vz0);
     ipc_parent_init();
 
     setpgid(0, 0);                      /* own process group, so cleanup cannot hit the server */
-    if (qnx) set_sched(SCHED_FIFO, 57); /* supervisor outranks everything it supervises except sim and monitor */
-    if (!quiet) printf("touchdown: mode=%s fault=%s at=%.1fs\n", qnx ? "QNX (RT priorities, monitor, supervisor)"
-           : "NAIVE (no priorities, no monitor, no restart)", fault_name[fault], at);
+    if (S->f_rt) set_sched(SCHED_FIFO, 57); /* supervisor outranks everything it supervises except sim and monitor */
+    if (!quiet) printf("touchdown: mode=%s fault=%s at=%.1fs\n", mode_desc[mode], fault_name[fault], at);
 
     spawn_role(R_SIM, 0, 0);
     spawn_role(R_PRIMARY, 0, 0);
-    spawn_role(R_BACKUP, 0, 0);
-    if (qnx) spawn_role(R_MONITOR, 0, 0);
+    if (S->f_mon) { spawn_role(R_BACKUP, 0, 0); spawn_role(R_MONITOR, 0, 0); }
     if (fault != F_NONE) spawn_role(R_CHAOS, fault, at);
 
     int64_t t0 = now_ns();
@@ -320,11 +395,12 @@ static void run_mission(int qnx, int fault, double at) {
     }
     usleep(100000);
     int outcome = S->landed;
-    if (!quiet) printf("RESULT %s mode=%s fault=%s t=%.2f vz=%.2f vx=%.2f x=%.1f ctl=%s restarts=%d sim_max_jitter_us=%.1f sim_misses=%llu\n",
+    if (!quiet) printf("RESULT %s mode=%s fault=%s t=%.2f vz=%.2f vx=%.2f x=%.1f ctl=%s restarts=%d sim_max_jitter_us=%.1f sim_misses=%llu wcet_us=%.1f/%.1f loop_us=%.1f/%.1f sim_tick_us=%.1f crc_rejects=%llu dropouts=%llu backup_age_ms=%d\n",
            outcome == 1 ? "LANDED" : (outcome == 2 ? "CRASHED" : "TIMEOUT"),
-           qnx ? "qnx" : "naive", fault_name[fault], S->plant.t, S->plant.vz, S->plant.vx, S->plant.x,
+           mode_name[mode], fault_name[fault], S->plant.t, S->plant.vz, S->plant.vx, S->plant.x,
            S->active ? "backup" : "primary", S->restarts, S->sim_max_jit_us,
-           (unsigned long long)S->sim_misses);
+           (unsigned long long)S->sim_misses, S->wcet_us[0], S->wcet_us[1], S->loop_us[0], S->loop_us[1], S->sim_tick_us,
+           (unsigned long long)S->crc_rejects, (unsigned long long)S->sensor_dropouts, S->backup_age_ms);
     unsigned n = S->ev_n < NEVENTS ? S->ev_n : NEVENTS;
     if (!quiet) for (unsigned i = 0; i < n; i++) printf("  event t=%6.2f  %s\n", S->ev[i].t, S->ev[i].msg);
     fflush(stdout);
@@ -333,9 +409,10 @@ static void run_mission(int qnx, int fault, double at) {
 }
 
 /* Runs one mission in a child process so the caller (server) is never in its group. */
-static void run_mission_forked(int qnx, int fault, double at) {
+static void run_mission_forked(int mode, int fault, double at) {
+    fflush(stdout);                     /* do not let the child flush the parent's buffered output a second time */
     pid_t p = fork();
-    if (p == 0) { run_mission(qnx, fault, at); fflush(stdout); _exit(0); }
+    if (p == 0) { run_mission(mode, fault, at); fflush(stdout); _exit(0); }
     int st; waitpid(p, &st, 0);
 }
 
@@ -353,33 +430,42 @@ static double recovery_ms(void) {
 }
 static int cmp_d(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
 
-static void bench(int qnx, int fault, int trials) {
+static void bench(int mode, int fault, int trials, int csv_header) {
     quiet = 1;
-    unsigned seed = 12345;
+    unsigned seed = 12345;                          /* same scenarios for every mode/fault: paired comparison */
     int landed = 0, crashed = 0, other = 0, nrec = 0;
-    double rec[1024], worst_jit = 0;
+    double rec[1024], worst_jit = 0, worst_wcet = 0, worst_loop = 0;
     if (trials > 1000) trials = 1000;
+    if (csv_header) printf("CSV,mode,fault,noise_scale,dropout_p,trial,fault_at_s,x0,z0,vz0,outcome,touchdown_vz,restarts,recovery_ms,max_jitter_us,jitter_misses,wcet_us,loop_us,crc_rejects,dropouts\n");
     for (int i = 0; i < trials; i++) {
         g_x0 = -100 + 200.0 * (rand_r(&seed) % 1000) / 1000.0;
         g_z0 = 1200 + 600.0 * (rand_r(&seed) % 1000) / 1000.0;
         g_vz0 = -60 - 40.0 * (rand_r(&seed) % 1000) / 1000.0;
         double at = 4.0 + 8.0 * (rand_r(&seed) % 1000) / 1000.0;
-        run_mission_forked(qnx, fault, at);
+        run_mission_forked(mode, fault, at);
         double r = recovery_ms();
         if (S->landed == 1) landed++; else if (S->landed == 2) crashed++; else other++;
         if (r >= 0 && nrec < 1024) rec[nrec++] = r;
         if (S->sim_max_jit_us > worst_jit) worst_jit = S->sim_max_jit_us;
+        double w = S->wcet_us[0] > S->wcet_us[1] ? S->wcet_us[0] : S->wcet_us[1];
+        double lp = S->loop_us[0] > S->loop_us[1] ? S->loop_us[0] : S->loop_us[1];
+        if (w > worst_wcet) worst_wcet = w;
+        if (lp > worst_loop) worst_loop = lp;
+        const char *res = S->landed == 1 ? "LANDED" : (S->landed == 2 ? "CRASHED" : "TIMEOUT");
         printf("TRIAL %d mode=%s fault=%s at=%.2f start=(x%.0f,z%.0f,vz%.0f) %s touchdown_vz=%.2f restarts=%d recovery_ms=%.0f max_jitter_us=%.1f misses=%llu\n",
-               i + 1, qnx ? "qnx" : "naive", fault_name[fault], at, g_x0, g_z0, g_vz0,
-               S->landed == 1 ? "LANDED" : (S->landed == 2 ? "CRASHED" : "TIMEOUT"), S->plant.vz,
+               i + 1, mode_name[mode], fault_name[fault], at, g_x0, g_z0, g_vz0, res, S->plant.vz,
                S->restarts, r, S->sim_max_jit_us, (unsigned long long)S->sim_misses);
+        printf("CSV,%s,%s,%.2f,%.3f,%d,%.2f,%.1f,%.1f,%.1f,%s,%.2f,%d,%.0f,%.1f,%llu,%.2f,%.2f,%llu,%llu\n",
+               mode_name[mode], fault_name[fault], g_noise_scale, g_dropout_p, i + 1, at, g_x0, g_z0, g_vz0, res,
+               S->plant.vz, S->restarts, r, S->sim_max_jit_us, (unsigned long long)S->sim_misses, w, lp,
+               (unsigned long long)S->crc_rejects, (unsigned long long)S->sensor_dropouts);
         fflush(stdout);
     }
-    printf("SUMMARY mode=%s fault=%s trials=%d landed=%d crashed=%d other=%d", qnx ? "qnx" : "naive",
-           fault_name[fault], trials, landed, crashed, other);
+    printf("SUMMARY mode=%s fault=%s noise=%.1f dropout=%.2f trials=%d landed=%d crashed=%d other=%d", mode_name[mode],
+           fault_name[fault], g_noise_scale, g_dropout_p, trials, landed, crashed, other);
     if (nrec) { qsort(rec, nrec, sizeof rec[0], cmp_d);
         printf(" recovery_ms(min/median/max)=%.0f/%.0f/%.0f", rec[0], rec[nrec / 2], rec[nrec - 1]); }
-    printf(" worst_jitter_us=%.1f\n", worst_jit);
+    printf(" worst_jitter_us=%.1f worst_wcet_us=%.1f worst_loop_us=%.1f\n", worst_jit, worst_wcet, worst_loop);
 }
 
 static void json_str(FILE *f, const char *s) {
@@ -393,10 +479,12 @@ static void send_run_json(FILE *f) {
     fprintf(f, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\n"
                "Cache-Control: no-store\r\nConnection: close\r\n\r\n");
     fprintf(f, "{\"mode\":\"%s\",\"fault\":\"%s\",\"at\":%.1f,\"result\":\"%s\",\"t\":%.2f,\"vz\":%.2f,\"vx\":%.2f,"
-               "\"x\":%.1f,\"restarts\":%d,\"ctl\":\"%s\",\"jit_max_us\":%.1f,\"jit_miss\":%llu,\"ticks\":%llu,\"samples\":[",
-            S->qnx_mode ? "qnx" : "naive", fault_name[S->fault], S->at, res, S->plant.t, S->plant.vz,
+               "\"x\":%.1f,\"restarts\":%d,\"ctl\":\"%s\",\"jit_max_us\":%.1f,\"jit_miss\":%llu,\"ticks\":%llu,"
+               "\"wcet_us\":[%.1f,%.1f],\"loop_us\":[%.1f,%.1f],\"tick_us\":%.1f,\"crc_rejects\":%llu,\"dropouts\":%llu,\"backup_age_ms\":%d,\"samples\":[",
+            mode_name[S->mode], fault_name[S->fault], S->at, res, S->plant.t, S->plant.vz,
             S->plant.vx, S->plant.x, S->restarts, S->active ? "backup" : "primary", S->sim_max_jit_us,
-            (unsigned long long)S->sim_misses, (unsigned long long)S->ticks);
+            (unsigned long long)S->sim_misses, (unsigned long long)S->ticks, S->wcet_us[0], S->wcet_us[1], S->loop_us[0], S->loop_us[1],
+            S->sim_tick_us, (unsigned long long)S->crc_rejects, (unsigned long long)S->sensor_dropouts, S->backup_age_ms);
     for (int i = 0; i < S->nsamp; i++) {
         sample_t *p = &S->samp[i];
         fprintf(f, "%s[%.3f,%.1f,%.1f,%.2f,%.2f,%.4f,%.3f,%.4f,%.0f,%d]", i ? "," : "",
@@ -446,9 +534,10 @@ static void serve(int port, const char *html_path) {
                 fclose(h);
             }
         } else if (!strncmp(path, "/run", 4)) {
-            int qnx = strstr(path, "mode=naive") ? 0 : 1;
+            int qnx = M_FULL;
+            for (int i = 0; i < M_NMODES; i++) { char key[40]; snprintf(key, sizeof key, "mode=%s&", mode_name[i]); if (strstr(path, key)) qnx = i; }
             int fault = F_NONE;
-            for (int i = 0; i <= F_BUG; i++) {
+            for (int i = 0; i <= F_CORRUPT; i++) {
                 char key[32]; snprintf(key, sizeof key, "fault=%s", fault_name[i]);
                 if (strstr(path, key)) fault = i;
             }
@@ -470,11 +559,14 @@ static void serve(int port, const char *html_path) {
 int main(int argc, char **argv) {
     int is_serve = argc > 1 && !strcmp(argv[1], "serve");
     int is_bench = argc > 4 && !strcmp(argv[1], "bench");
-    if (argc < 2 || (!is_serve && !is_bench && strcmp(argv[1], "qnx") && strcmp(argv[1], "naive"))) {
-        fprintf(stderr, "usage: %s qnx|naive [none|kill|segv|hang|leak|hog|bug] [inject_at_s]\n       %s serve [port] [index.html]\n       %s bench qnx|naive FAULT N\n",
+    if (argc < 2 || (!is_serve && !is_bench && mode_from_name(argv[1]) < 0)) {
+        fprintf(stderr, "usage: %s MODE [none|kill|segv|hang|leak|hog|bug|corrupt] [inject_at_s]\n       %s serve [port] [index.html]\n       %s bench MODE FAULT N [csvheader]\n"
+                "MODE: naive rt rt_sup rt_backup qnx qnx_noest qnx_nocrc.  Env: TD_NOISE=scale (default 1), TD_DROPOUT=probability (default 0.01)\n",
                 argv[0], argv[0], argv[0]);
         return 1;
     }
+    if (getenv("TD_NOISE")) g_noise_scale = atof(getenv("TD_NOISE"));
+    if (getenv("TD_DROPOUT")) g_dropout_p = atof(getenv("TD_DROPOUT"));
     const char *name = getenv("TD_SHM") ? getenv("TD_SHM") : "/td_state";
     shm_unlink(name);
     int fd = shm_open(name, O_CREAT | O_RDWR | O_TRUNC, 0600);
@@ -488,18 +580,19 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (is_bench) {
-        int bq = !strcmp(argv[2], "qnx"), bf = -1;
-        for (int i = 0; i <= F_BUG; i++) if (!strcmp(argv[3], fault_name[i])) bf = i;
+        int bq = mode_from_name(argv[2]), bf = -1;
+        if (bq < 0) { fprintf(stderr, "unknown mode %s\n", argv[2]); return 1; }
+        for (int i = 0; i <= F_CORRUPT; i++) if (!strcmp(argv[3], fault_name[i])) bf = i;
         if (bf < 0) { fprintf(stderr, "unknown fault %s\n", argv[3]); return 1; }
-        bench(bq, bf, atoi(argv[4]));
+        bench(bq, bf, atoi(argv[4]), argc > 5);
         shm_unlink(name);
         return 0;
     }
-    int qnx = !strcmp(argv[1], "qnx");
+    int qnx = mode_from_name(argv[1]);
     int fault = F_NONE;
     if (argc > 2) {
         fault = -1;
-        for (int i = 0; i <= F_BUG; i++) if (!strcmp(argv[2], fault_name[i])) fault = i;
+        for (int i = 0; i <= F_CORRUPT; i++) if (!strcmp(argv[2], fault_name[i])) fault = i;
         if (fault < 0) { fprintf(stderr, "unknown fault %s\n", argv[2]); return 1; }
     }
     double at = argc > 3 ? atof(argv[3]) : 8.0;

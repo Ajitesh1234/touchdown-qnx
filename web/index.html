@@ -46,7 +46,7 @@ footer{padding:0 20px 24px;color:var(--mute);font-size:11px;max-width:900px}
 <header><h1>TOUCHDOWN</h1>
 <div class="sub">Simulated vertical-landing booster flight computer running on QNX 8.0 in QEMU. Educational simulation, not flight software.</div></header>
 <div class="bar">
- <label>Fault <select id="fault"><option>kill</option><option>segv</option><option>hang</option><option>leak</option><option>hog</option><option>bug</option><option>none</option></select></label>
+ <label>Fault <select id="fault"><option>kill</option><option>segv</option><option>hang</option><option>leak</option><option>hog</option><option>bug</option><option>corrupt</option><option>none</option></select></label>
  <label>inject at <input id="at" type="number" min="1" max="15" value="8" step="1"> s</label>
  <button class="primary" id="ab">Run A/B: QNX vs Naive</button>
  <button id="rq">QNX only</button><button id="rn">Naive only</button>
@@ -67,7 +67,7 @@ The Naive run has none of them. This is a testbed for fault containment in safet
 <rect class="b" x="215" y="200" width="170" height="64" rx="8"/><text class="t" x="229" y="224">backup controller</text><text class="s" x="229" y="242">priority 53 · 100 Hz</text><text class="s" x="229" y="256">energy-based, independent</text>
 <rect class="b" x="410" y="170" width="170" height="64" rx="8"/><text class="t" x="424" y="194">safety monitor</text><text class="s" x="424" y="212">priority 56 · 100 Hz</text><text class="s" x="424" y="226">heartbeat + vehicle envelope</text>
 <rect class="b" x="590" y="20" width="150" height="64" rx="8"/><text class="t" x="604" y="44">supervisor</text><text class="s" x="604" y="62">priority 57 (parent)</text><text class="s" x="604" y="76">fork / waitpid restart</text>
-<rect class="b" x="590" y="190" width="150" height="54" rx="8"/><text class="t" x="604" y="214">chaos injector</text><text class="s" x="604" y="230">kill segv hang leak hog bug</text>
+<rect class="b" x="590" y="190" width="150" height="54" rx="8"/><text class="t" x="604" y="214">chaos injector</text><text class="s" x="604" y="230">kill segv hang leak hog bug corrupt</text>
 <rect class="b" x="20" y="20" width="200" height="64" rx="8"/><text class="t" x="34" y="44">web server + dashboard</text><text class="s" x="34" y="62">reads recorded telemetry</text><text class="s" x="34" y="76">(shared memory, read-only)</text>
 <path class="l" d="M105 170 L300 106"/><text class="s" x="120" y="135">MsgSend GET / SET</text>
 <path class="l" d="M300 200 L330 106"/><text class="s" x="338" y="150">MsgSend GET / SET</text>
@@ -185,7 +185,9 @@ function drawTimeline(p,tt,end){
 }
 function setMetrics(p,d){
   p.met.innerHTML=`<div>result<b>${d.result}</b></div><div>touchdown<b>${Math.abs(d.vz).toFixed(1)} m/s</b></div>
-  <div>restarts<b>${d.restarts}</b></div><div>sim jitter max<b>${(d.jit_max_us/1000).toFixed(2)} ms</b></div>`;
+  <div>restarts<b>${d.restarts}</b></div><div>sim jitter max<b>${(d.jit_max_us/1000).toFixed(2)} ms</b></div>
+  <div>control compute (max)<b>${Math.max(...(d.wcet_us||[0])).toFixed(0)} µs</b></div><div>sensor→command loop (max)<b>${(Math.max(...(d.loop_us||[0]))/1000).toFixed(2)} ms</b></div>
+  <div>corrupt packets rejected<b>${d.crc_rejects??0}</b></div><div>sensor dropouts<b>${d.dropouts??0}</b></div>`;
 }
 
 let clock=0,last=0,raf=0;

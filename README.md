@@ -84,24 +84,63 @@ Tested with: **QNX Software Development Platform 8.0** on Windows, target `x86_6
    - `/tmp/touchdown serve 8080 /tmp/index.html` then open `http://localhost:8080`, choose a fault, press **Run A/B**.
    - `sh /tmp/matrix.sh`: 11 fault cases, compact report.
    - `sh /tmp/trials.sh`: repeat trials with recovery latency.
+   - `sh /tmp/experiment.sh 10`: the ablation study (writes `/tmp/results.csv`; `get_results.bat` copies it out, then `python tools\analyze.py results\qnx\results.csv docs\ablation-results.md`).
    - `sh /tmp/trace.sh`: kernel trace of a kill and recovery (then `trace_get.bat`, `trace_print.bat`, `tools/trace_summary.py`).
 
 Command-line runs without the dashboard: `/tmp/touchdown qnx kill 8`, `/tmp/touchdown naive kill 8` (mode, fault, injection time in simulated seconds); `/tmp/touchdown bench qnx hang 10`.
-Faults: `none kill segv hang leak hog bug`.
+Faults: `none kill segv hang leak hog bug corrupt`.
 
 Host-side tests (normal PC, gcc, no QNX needed): `gcc -O2 -o sim_host test/sim_host.c -lm && ./sim_host`; `test/ctrl_sweep.c` compares the two controllers on 300 random starts (primary landed 253, backup 287; the backup was tuned on a different set); `test/env_test.c` checks the safety envelope (0 false alarms in 300 healthy flights, 98 of 100 landings after a silent zero-thrust bug).
 The IPC layer in `src/ipc.h` has a Linux stand-in so the program logic can be tested on a normal PC; QNX is the real target.
+
+## Fault-resilience ablation study (QNX, 630 trials)
+
+Seven architectures were flown on identical random scenarios (same start positions, descent speeds and fault times) under nine conditions: no fault, degraded sensors alone (3x noise, 10% dropouts), kill, hang, silent bug, corrupt bus, and kill/hang/bug each combined with degraded sensors. 10 trials per cell, QNX 8.0 in QEMU. Full per-cell tables with 95% Wilson intervals: [`docs/ablation-results.md`](docs/ablation-results.md). Raw rows: `results/qnx/results.csv`. Reproduce: `scripts/experiment.sh`, then `tools/analyze.py`.
+
+| Architecture | Landed, 70 faulted trials | Landed, 20 no-fault trials |
+|---|---|---|
+| naive | 0 | 20 |
+| + RT scheduling only | 0 | 20 |
+| + supervisor restart | 20 (kill only) | 20 |
+| + independent backup and monitor (no restart) | 70 | 19 |
+| full architecture | 70 | 19 |
+| full, estimator removed | 69 | 18 |
+| full, CRC/sequence checks removed | 60 | 19 |
+
+What the data supports:
+- Real-time scheduling alone did not rescue a single faulted flight. Its value here is that the monitor and supervisor keep running on time.
+- A supervisor restart fixes a dead process (kill) but not a hang, a silent bug or a corrupt bus.
+- The independent backup with the monitor is the layer that rescues hang, silent bug and corrupt-bus faults, including with degraded sensors.
+- CRC and sequence checks matter: with them the corrupt-bus fault was caught about 58 ms after injection and 10 of 10 flights landed; without them the monitor noticed only after the vehicle left its safety envelope (median 6.6 s) and 0 of 10 landed.
+- Median recovery: kill 11 ms (supervisor restart) or 58 ms (monitor failover); hang 56-58 ms; corrupt bus 58 ms; silent bug about 1.56 s (the time for the vehicle to leave its safety envelope).
+- The CRC checks cost about 34 us of the roughly 82 us sensor-to-command loop in this setup, and the estimator about 0.3 us of compute per tick (virtual time).
+
+What it does not show, and limits:
+- The supervisor restart did not improve landing outcomes once the backup was present. Its value would be restoring redundancy after a first failure; a double-fault experiment (primary fails, then the backup) has not been run.
+- Differences of one or two flights (for example 10/10 against 9/10 or 8/10) are inside the 95% intervals at 10 trials per cell. We do not claim the estimator improves landing rate. Its measured benefit is lower estimation error on the host test (`test/est_error.c`), not a landing-rate difference.
+- In the no-fault, degraded-sensor cell the primary-only architectures landed 10 of 10 while the architectures with the monitor and backup landed 9 of 10 (8 of 10 without the estimator). The cause has not been established yet and is being investigated; it may be a monitor false alarm followed by a flight on the backup controller, which is less robust on some starts.
+- Times are QEMU virtual-clock times (one emulated nanosecond per instruction), not hardware latency. Single machine. Sensor noise values are illustrative.
+
+## Sensor realism, estimator and packet integrity
+
+- **Noisy sensors.** The sim does not hand controllers the exact state. `src/noise.h` adds Gaussian noise (altitude 0.4 m, vertical speed 0.1 m/s, lateral 0.6 m, tilt 0.002 rad, gyro 0.003 rad/s), a drifting gyro bias and 1% packet dropouts. These values are illustrative, not from a real sensor datasheet.
+- **Estimator.** `src/estimator.h` is a fixed-gain two-state filter per axis (the steady-state form of a constant-velocity Kalman filter). Each controller and the monitor run their own instance and coast on a missing packet. On the host test (`test/est_error.c`) it cuts altitude error from 0.41 m to 0.17 m, lateral from 0.60 m to 0.25 m and tilt from 0.0020 to 0.0012 rad; speed error stays at about 0.09 m/s.
+- **Packet integrity.** Every message carries a sequence number (started from the clock so a restarted process stays monotonic), a monotonic timestamp and a CRC-32 over the whole struct (`src/pkt.h`). The sim drops commands with a bad CRC or a stale sequence; clients reject bad or stale replies.
+- **`corrupt` fault.** Flips a bit in the primary's outgoing commands after the CRC is sealed (a bus or memory fault). The sim drops them, the primary's heartbeat goes stale and the monitor fails over to the backup.
+- **Timing metrics.** Worst-case time of one estimator plus control computation, worst-case sensor-to-command loop time, worst sim tick time, and the age of the backup's command at the moment of failover are printed in each RESULT line and shown on the dashboard. All are virtual-time in QEMU, not hardware numbers.
 
 ## Repository layout
 
 ```
 src/        touchdown.c (main program), ipc.h (QNX message passing + host stand-in), booster.h (physics + controllers),
+            noise.h (sensor model), estimator.h, pkt.h (CRC-32, RNG),
             flight1.c, jitter.c, tcp_hello.c (earlier experiments)
 web/        index.html (dashboard)
-scripts/    matrix.sh, trials.sh, trace.sh (run inside the VM), step1.sh (flight1 test)
+scripts/    matrix.sh, trials.sh, experiment.sh, trace.sh (run inside the VM), step1.sh (flight1 test)
+results/    qnx/results.csv (raw trial rows from the ablation study; QNX only)
 test/       host-side physics/controller tests
-tools/      trace_summary.py
-docs/       timing-results.md, trace-kill-recovery.md
+tools/      trace_summary.py, analyze.py (ablation statistics)
+docs/       timing-results.md, trace-kill-recovery.md, ablation-results.md
 *.bat       Windows helpers: qnxshell, build, deploy, vm, prepare, trace_*, step1_prepare
 ```
 
