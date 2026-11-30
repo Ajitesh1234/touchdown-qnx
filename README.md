@@ -1,23 +1,52 @@
 # Touchdown
 
-A simulated vertical-landing rocket booster flight computer, built on **QNX 8.0** and run entirely in QEMU.
-It lands a booster, then deliberately breaks itself (killed process, crash, hang, memory leak, CPU hogs) to show what QNX's
-real-time scheduler, process isolation and restart-friendly design do for you. The same program is also run in a **Naive**
-mode with none of that protection, and the two flights are replayed side by side in a web dashboard.
+**A fault-injection and recovery testbed for safety-critical control on QNX 8.0.** A simulated vertical-landing rocket booster is flown by a flight computer that is deliberately attacked with killed processes, crashes, hangs, memory leaks, CPU hogs, silent logic bugs and corrupted messages, and then *measured*: over **730 trials on QNX 8.0 in QEMU**, we find out which design layer saves the flight, how fast, and what it cannot do.
 
-> **Educational simulation. Not flight software, not certified, not for any real vehicle.**
+> **Educational simulation. Not flight software, not certified, not for any real vehicle.** All timings are virtual-clock timings from QEMU emulation, not hardware latency.
 
-## What you see
+## The problem it addresses
+
+Software for vehicles, robots and other safety-critical systems must keep working when a part of it fails. In practice the failure-handling design (restart, redundancy, monitoring) is argued from diagrams, and rarely measured early. Teams building on QNX need a cheap way to ask: *if this process crashes, hangs, goes silently wrong, or its messages are corrupted, does the system still do its job, and which mechanism is responsible?*
+
+Touchdown is a small, open, reproducible answer for QNX: a worked **redundancy pattern** (independent backup controller, safety monitor, supervisor, integrity-checked messages), a **fault-injection and ablation harness** you can point at your own design, and a **codelab** that teaches the QNX features behind it. Vertical landing is the test subject because it is unforgiving: there is no safe state to stop in, so every failure shows up as a crash or a landing.
+
+## Why a real-time OS like QNX
+
+| Need | What QNX provided here | Evidence |
+|---|---|---|
+| Predictable timing under load | Strict priority scheduling (`SCHED_FIFO`) | Max loop jitter 1.5-4 us with CPU hogs running, against 15,000 us for the same loop at default priority (`docs/timing-results.md`) |
+| A failed part must not take others down | Process isolation; roles are separate processes | Killed controller replaced 11 ms later; kernel trace in `docs/trace-kill-recovery.md` |
+| Safe, race-free communication | Native message passing with priority control (`_NTO_CHF_FIXED_PRIORITY`) | Control path is `MsgSend`/`MsgReceive`/`MsgReply`; we caught a silent priority-inheritance trap |
+| Hardware behind a standard interface | A resource manager serving `/dev/rocket/imu` and `/dev/rocket/gimbal` | A full landing flown with plain `read`/`write`/`devctl` |
+
+An honest finding: **real-time scheduling alone rescued no faulted flight** (0 of 70). QNX gives the foundation; the redundancy architecture built on top is what saves the vehicle.
+
+## Results at a glance
+
+Seven architectures, each adding one layer, flown on identical random scenarios (10 trials per cell, QNX 8.0 in QEMU). Full tables with 95% confidence intervals: [`docs/ablation-results.md`](docs/ablation-results.md).
+
+| Architecture | Landed, 70 single-fault trials | Landed, 20 double-fault trials |
+|---|---|---|
+| naive (no priorities, no supervision, no backup) | 0 | 0 |
+| + real-time priorities | 0 | 0 |
+| + supervisor restart | 20 (kill only) | 0 |
+| + independent backup and monitor | 70 | 0 |
+| **full architecture** | **70** | **20** |
 
 Same code, same fault, same moment (a `kill` of the flight controller 8 s into the descent):
 
-| | QNX mode | Naive mode |
+| | Full architecture | Naive |
 |---|---|---|
-| Outcome | Soft landing, 3.2 m/s | Crash, 63.2 m/s |
-| Recovery | Supervisor restarted the controller 10 ms after the kill | Nothing restarts it; last command is held |
-| Sim-loop timing jitter (max) | 3.4 us, 0 misses | 4,622 us, 720 misses |
+| Outcome | Soft landing, 3.0 m/s | Crash, 38.4 m/s |
+| Recovery | Supervisor restarted the controller about 11 ms after the kill | Nothing restarts it |
+| Sim-loop jitter (max) | 3.5 us, 0 misses | 4,637 us, 12 misses |
 
-(Virtual-time measurements from an emulator; see "Honest measurements" below.)
+## Start here
+
+- **Codelab (tutorial):** [`docs/codelab.md`](docs/codelab.md). Build the control loop step by step on QNX 8.0 in QEMU.
+- **Ablation results:** [`docs/ablation-results.md`](docs/ablation-results.md) and the raw rows in `results/qnx/results.csv`.
+- **Timing and trace evidence:** [`docs/timing-results.md`](docs/timing-results.md), [`docs/trace-kill-recovery.md`](docs/trace-kill-recovery.md).
+- **Run it:** "Build and run" below. Tested with QNX SDP 8.0, target x86_64, QEMU 11.1.0.
 
 ## Where QNX is used
 
@@ -60,18 +89,18 @@ Planned: restricted process privileges (`procmgr_ability`).
 
 **Naive mode** is the same binary with: no real-time priorities, no monitor, no restarts.
 
-## Results so far (QNX 8.0 in QEMU, `-icount` virtual clock)
+## Other measurements (QNX 8.0 in QEMU, `-icount` virtual clock)
 
-Fault matrix from `scripts/step2.sh` (11 cases, all as designed): with `qnx`, kill, segv, hang, leak, hog and bug all end in a landing. With `naive`, kill and segv end
-in a crash at 63 m/s, and the silent `bug` ends in a crash at 146 m/s. Timing in `qnx` runs: max sim-loop interval jitter 3.3 to 4.2 us, 0 misses; `naive` runs: about 4.6 ms. Full 1 kHz timer loop, real-time priority 50 with CPU hogs: max jitter 1.5 us, 0 misses; the same loop at
-default priority: about 15 ms max jitter and every deadline missed (`docs/timing-results.md`).
+- 13-case fault matrix (`scripts/matrix.sh`): every `qnx` case landed; `naive` crashed on kill, segv, bug and corrupt. Max sim-loop jitter in `qnx` runs 3 to 4 us with 0 misses; `naive` about 4.6 ms.
+- Full 1 kHz timer loop at real-time priority 50 with CPU hogs: max jitter 1.5 us, 0 misses; the same loop at default priority: about 15 ms max jitter and thousands of missed deadlines (`docs/timing-results.md`).
+- 10-trial repeats per fault (`scripts/trials.sh`) and the 730-trial ablation study above; kernel trace of a kill and recovery in `docs/trace-kill-recovery.md`.
 
 ## Honest measurements
 
 - Everything runs in QEMU software emulation (no hardware acceleration was available), using QEMU's `-icount` virtual clock for repeatable timing.
   Numbers are **virtual-time** results that show how the QNX scheduler treats priorities. They are **not** hardware latency figures.
 - Timing from a plain QEMU clock on Windows was dominated by host timer noise, which is why `-icount` is used (details in `docs/timing-results.md`).
-- Single machine, a small number of runs so far.
+- Single machine. Each ablation cell has 10 trials, so only large differences (0 of 10 against 10 of 10) are clearly separated; one-flight differences are inside the 95% intervals.
 - The dashboard replays a recorded flight at real-time speed; the VM itself runs the mission faster than wall-clock.
 
 ## Build and run
@@ -170,11 +199,11 @@ The author ran every build and test on QNX 8.0 themselves, made the project deci
 
 ## Limitations
 
-- Planar (2-D) physics, simplified actuators, a single fixed mission profile.
+- Planar (2-D) physics and simplified actuators. Starts and fault times are randomised within a fixed range, always the same descent profile family.
 - Two controllers cannot vote: the monitor decides from a vehicle-state safety envelope, which a production system would back with a third channel.
 - Telemetry for the dashboard still uses POSIX shared memory (written by the sim, read after the run); the control path itself uses message passing.
 - The leak fault checks its own 64 MB budget rather than relying on a system out-of-memory kill.
-- Naive-versus-QNX comparison depends on the chosen faults; it is a demonstration of the scheduling and recovery features, not a statistical benchmark.
+- The comparison depends on the chosen faults and on the sensor noise values (illustrative, not from a datasheet). The ablation shows which layers matter for these faults, not that the design is safe in general. No claim is made about certification (ISO 26262, DO-178C, IEC 62304 or similar).
 
 ## License
 
