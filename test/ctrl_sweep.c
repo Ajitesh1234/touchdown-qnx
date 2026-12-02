@@ -3,7 +3,10 @@
 #include "../src/booster.h"
 /* Held-out random starts (not the ones used for tuning). Reports landing rate for each controller
  * flying alone, and the longest stretch where the two controllers' throttle commands disagree by
- * more than 0.35 while the PRIMARY is flying (what the monitor's cross-check would see). */
+ * more than 0.35 while the PRIMARY is flying. That is evidence of controller DIVERSITY (the backup is
+ * a separate design, not a copy), not of a cross-check: role_monitor() in src/touchdown.c does not
+ * compare the two controllers' commands. It uses independent vehicle-state supervision: primary
+ * heartbeat, finite command, and the safety envelope judged from the filtered vehicle state. */
 static double R(void){return rand()/(double)RAND_MAX;}
 int main(void){
   srand(12345); int N=300, lp=0, lb=0; double worst=0; int fp=0;

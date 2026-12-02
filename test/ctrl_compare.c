@@ -2,7 +2,10 @@
 #include <stdlib.h>
 #include "../src/booster.h"
 /* which: 0 primary, 1 backup. Runs a landing and, with a shadow controller, measures how long the
- * two controllers' throttle commands disagree by more than 0.35 (the monitor's cross-check). */
+ * two controllers' throttle commands disagree by more than 0.35. This measures how DIFFERENT the two
+ * designs are. It is not a monitor feature: role_monitor() in src/touchdown.c never compares the two
+ * controllers' commands. It supervises the vehicle itself (primary heartbeat, finite command, safety
+ * envelope from the filtered state), so it does not depend on either controller being right. */
 static void run(int which, double x0, double z0, double vz0) {
     booster_t b; booster_init(&b, x0, z0, vz0); cmd_t c = {0,0}, p, q; meas_t m; ctrl_backup_reset();
     double run_dis = 0, max_dis = 0;
