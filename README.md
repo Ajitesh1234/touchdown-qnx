@@ -155,6 +155,8 @@ Tested with: **QNX Software Development Platform 8.0** on Windows, target `x86_6
 Command-line runs without the dashboard: `/tmp/touchdown qnx kill 8`, `/tmp/touchdown naive kill 8` (mode, fault, injection time in simulated seconds); `/tmp/touchdown bench qnx hang 10`.
 Faults: `none kill segv hang leak hog bug corrupt double`.
 
+Re-record the dashboard flights inside QNX (so the page replays QNX telemetry): in the VM run `/tmp/touchdown serve 8080 /tmp/index.html`, then on Windows `python tools\make_recordings.py --url http://localhost:8080 --source qnx`; for the instrument scene run `/tmp/touchdown_inst serve 8080 /tmp/index.html` and `python tools\make_recordings.py --url http://localhost:8080 --source qnx --plant instrument`. Each command rewrites `web/index.html` in place.
+
 Host-side tests (normal PC, gcc, no QNX needed): `gcc -O2 -DPLANT_INSTRUMENT -o inst_host test/inst_host.c -lm && ./inst_host 0` (instrument controllers, 300 scenarios; argument 0 primary, 1 backup); `gcc -O2 -o sim_host test/sim_host.c -lm && ./sim_host`; `test/ctrl_sweep.c` compares the two controllers on 300 random starts (primary landed 253, backup 287; the backup was tuned on a different set); `test/env_test.c` checks the safety envelope (0 false alarms in 300 healthy flights, 98 of 100 landings after a silent zero-thrust bug).
 The IPC layer in `src/ipc.h` has a Linux stand-in so the program logic can be tested on a normal PC; QNX is the real target.
 
