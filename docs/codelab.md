@@ -12,7 +12,7 @@
 7. A QNX resource manager that presents hardware as `/dev/...` files.
 8. Kernel evidence with `tracelogger` and a reproducible ablation experiment.
 
-Time: about 2 to 3 hours. Level: you can read C and use a command line.
+Estimated time: 2 to 3 hours (our estimate; we have not timed a first-time reader). Level: you can read C and use a command line.
 
 > Educational simulation only. This is not flight software and not a certified safety system. All timings are **virtual-clock** timings from QEMU emulation, not hardware latency (see Step 0).
 
@@ -39,6 +39,11 @@ Every step ends with a **Check**: the output you should see. These outputs were 
 **Quit the VM only with Ctrl+A, release, then X.** Closing the window can corrupt the disk image. If a boot ever prints `Can't mount /boot`, delete and rebuild the image (`mkqnximage --clean` then `mkqnximage --build`).
 
 `scp`/`ssh` to this image needed `-o Ciphers=aes128-ctr -o MACs=hmac-sha2-256` in our setup; the scripts in the repo already include that.
+
+5. Files you copy in with `scp` land in `/tmp` **without the execute bit**. (On this image `/tmp` is a link to `/data/var/tmp` on the VM disk, so copied files survive a normal reboot, but they are gone if you rebuild the image with `mkqnximage --clean`.) After copying (`prepare.bat` does it), run at the VM `#` prompt:
+```
+chmod +x /tmp/touchdown /tmp/rocket_rm /tmp/rocket_ctl
+```
 
 **Check:** after `vm.bat` you see `Startup complete` and a `#` prompt.
 
@@ -262,6 +267,9 @@ Read this table carefully, because it is the lesson of the codelab:
 | `Can't mount /boot`, `/system`, `/data` at boot | Disk image corrupted (two QEMUs on one disk, or the window was closed). Kill QEMU, `mkqnximage --clean`, `mkqnximage --build`. |
 | `scp` says `Failure`; results files missing | The 63 MB data disk is full. Deliberate crashes leave core dumps in `/data/var/dumper`. We set `RLIMIT_CORE` to 0 in the controllers and clear that folder between runs. |
 | `scp` does not work | You booted with `icount`. Copy files with a normal `vm.bat` boot. |
+| `ksh: /tmp/touchdown: cannot execute - Permission denied` | `scp` drops the execute bit. In the VM run `chmod +x /tmp/touchdown` (and the same for `rocket_rm`, `rocket_ctl`). |
+| `ksh: touchdown: cannot execute - No such file or directory` | The file is not in your current directory (run it as `/tmp/touchdown`), or the disk image was just rebuilt and is empty (copy the files in again with `prepare.bat`), or the disk did not mount (see the first row). |
+| `'mkqnximage' is not recognized` | You are in a plain Windows prompt. Open `qnxshell.bat` (or run `qnxsdp-env.bat` first) so the QNX tools are on the path. |
 | Real-time loop runs at the wrong priority | Missing `_NTO_CHF_FIXED_PRIORITY` (Step 2). Check with `pidin`. |
 | System freezes when a task spins | A hung real-time task starves everything below it on one CPU. Put the monitor above it (Step 4). |
 | `ksh: python: cannot execute` | You typed a PC command at the VM's `#` prompt. The analysis script runs on the PC. |

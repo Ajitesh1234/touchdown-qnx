@@ -14,6 +14,10 @@
  * Shared memory is now only for telemetry (written by the sim, read after the run), the event log,
  * and a few single-writer flags.
  *
+ * The plant is chosen at compile time (plant.h): the booster, or with -DPLANT_INSTRUMENT a single-axis instrument
+ * insertion model (build it via src/touchdown_inst.c). The architecture below does not change between plants; each
+ * plant supplies its physics, sensors, two controllers, safety envelope and its own definition of the safe response.
+ *
  * Usage: touchdown qnx|naive [none|kill|segv|hang|leak|hog|bug|corrupt|double] [inject_at_sim_seconds]
  *        touchdown serve [port] [dashboard.html]   (web server: GET / , /run?mode=..&fault=..&at=.. , /last)
  *        touchdown bench qnx|naive FAULT N          (N missions with randomised start and fault time; recovery-latency summary)
@@ -37,11 +41,9 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
-#include "booster.h"
+#include "plant.h"      /* the plant (booster by default, -DPLANT_INSTRUMENT for the instrument); see plant.h */
 #include "ipc.h"
 #include "pkt.h"
-#include "noise.h"
-#include "estimator.h"
 
 enum { R_SIM, R_PRIMARY, R_BACKUP, R_MONITOR, R_CHAOS, R_COUNT };
 static const char *role_name[R_COUNT] = { "sim", "primary", "backup", "monitor", "chaos" };
@@ -65,10 +67,9 @@ static const char *fault_name[] = { "none", "kill", "segv", "hang", "leak", "hog
 typedef struct { double t; char msg[128]; } event_t;
 
 #define MAXSAMP 4096
-typedef struct { float t, x, z, vx, vz, th, thr, gim, fuel; int act; } sample_t;
 
 typedef struct {
-    booster_t plant;                   /* written by sim only */
+    plant_t plant;                     /* written by sim only */
     volatile int landed;               /* 0 flying, 1 landed, 2 crashed */
     volatile uint64_t ticks;
     volatile double sim_max_jit_us;    /* worst |interval - 1 ms| of the sim loop */
@@ -78,6 +79,7 @@ typedef struct {
     int fault; double at;
 
     volatile int active;               /* which command slot the sim obeys (telemetry copy; sim is the only writer) */
+    volatile int safe;                 /* 0, or the plant's safe action in force (PSA_HOLD / PSA_RETRACT); telemetry copy */
     volatile int sim_pid, sim_chid;    /* where clients find the sim's channel (published once, by the sim) */
 
     volatile uint64_t crc_rejects;     /* command packets the sim discarded (bad CRC or stale sequence) */
@@ -131,29 +133,28 @@ static void rt_prio(int prio) {
 #endif
 }
 
-static void record_sample(const booster_t *p, int act) {
+static void record_sample(const plant_t *p, int act) {
     if (S->nsamp >= MAXSAMP) return;
     sample_t *q = &S->samp[S->nsamp];
-    q->t = p->t; q->x = p->x; q->z = p->z; q->vx = p->vx; q->vz = p->vz;
-    q->th = p->theta; q->thr = p->throttle; q->gim = p->gimbal; q->fuel = p->fuel; q->act = act;
+    q->t = p->t; plant_sample(p, q->c); q->act = act;
     S->nsamp++;
 }
 
 /* ---- protocol between sim (server) and clients ---- */
 enum { M_GET = 1, M_SET, M_MON };
-enum { A_NONE = 0, A_SWITCH };
+enum { A_NONE = 0, A_SWITCH, A_HOLD, A_RETRACT };   /* monitor -> sim: take the backup, or apply the plant's safe action */
 /* Every message carries: a monotonic sequence number, a monotonic timestamp and a CRC-32 over the whole struct (crc field = 0 while computing). */
 typedef struct { uint64_t seq; int64_t ts; uint32_t crc; int type, idx, action, src; cmd_t cmd; } req_t;
-typedef struct { uint64_t seq; int64_t ts; uint32_t crc; meas_t m; int active, age0_ms, cmd0_ok, landed, valid; } rep_t;
+typedef struct { uint64_t seq; int64_t ts; uint32_t crc; meas_t m; int active, safe, age0_ms, cmd0_ok, landed, valid; } rep_t;
 static uint32_t req_crc(const req_t *r) { req_t t = *r; t.crc = 0; return crc32_buf(&t, sizeof t); }
 static uint32_t rep_crc(const rep_t *r) { rep_t t = *r; t.crc = 0; return crc32_buf(&t, sizeof t); }
 static int g_corrupt_tx;            /* fault model: this process's outgoing command packets get a bit flipped after sealing */
 
 static void role_sim(void) {
     rt_prio(60);
-    booster_t b = S->plant;                       /* state is private to this process */
-    cmd_t cmd[2] = { { 0, 0 }, { 0, 0 } };
-    int active = 0;
+    plant_t b = S->plant;                         /* state is private to this process */
+    cmd_t cmd[2]; memset(cmd, 0, sizeof cmd);
+    int active = 0, safe = 0;                     /* safe: 0, or the safe action (hold / retract) that overrides both controllers */
     long age[2] = { 0, 0 };                       /* ms (sim time) since each controller last sent a command */
     int chid = ipc_server_open(S->f_rt ? 60 : -1);
     if (chid < 0) { perror("ipc_server_open"); return; }
@@ -163,9 +164,9 @@ static void role_sim(void) {
     int64_t prev = 0;
     uint64_t last_seq[4] = { 0, 0, 0, 0 };
     sensor_t sensor; sensor_init(&sensor, 20241130u);
-    meas_t last_good; booster_measure(&b, &last_good);
+    meas_t last_good; plant_measure(&b, &last_good);
     record_sample(&b, 0);
-    while (!b.landed && b.t < 120.0) {
+    while (!b.landed && b.t < PLANT_T_MAX) {
         int token = 0;
         int kind = ipc_server_wait(&in, sizeof in, &token);
         if (kind < 0) break;
@@ -178,11 +179,13 @@ static void role_sim(void) {
                 if (j > 500.0) S->sim_misses++;
             }
             prev = n;
-            booster_step(&b, &cmd[active], 0.001);
+            cmd_t sc; const cmd_t *cu = &cmd[active];
+            if (safe) { plant_safe_cmd(&b, safe, &sc); cu = &sc; }   /* the plant's own safe response overrides the controllers */
+            plant_step(&b, cu, 0.001);
             age[0]++; age[1]++;
-            S->plant = b; S->active = active;     /* telemetry copy */
+            S->plant = b; S->active = active; S->safe = safe;     /* telemetry copy */
             S->ticks++;
-            if (S->ticks % 50 == 0) record_sample(&b, active);
+            if (S->ticks % 50 == 0) record_sample(&b, safe ? 2 : active);
             { double us = (ipc_now_ns() - tk0) / 1000.0; if (S->ticks > 200 && us > S->sim_tick_us) S->sim_tick_us = us; }
             continue;
         }
@@ -194,18 +197,20 @@ static void role_sim(void) {
         else { if (S->crc_rejects++ == 0) event("SIM: bad CRC / stale sequence on %s packet, dropped", in.r.src == 0 ? "primary" : in.r.src == 1 ? "backup" : "monitor"); }
         if (good && in.r.type == M_SET && in.r.idx >= 0 && in.r.idx < 2) { cmd[in.r.idx] = in.r.cmd; age[in.r.idx] = 0; }
         if (good && in.r.type == M_MON && in.r.action == A_SWITCH && !active) { active = 1; S->backup_age_ms = (int)age[1]; }
-        booster_t tb = b; meas_t truth; booster_measure(&tb, &truth);
+        if (good && in.r.type == M_MON && (in.r.action == A_HOLD || in.r.action == A_RETRACT) && !safe)
+            safe = in.r.action == A_HOLD ? PSA_HOLD : PSA_RETRACT;
+        plant_t tb = b; meas_t truth; plant_measure(&tb, &truth);
         rep.valid = sensor_read(&sensor, &truth, 0.01, &rep.m);   /* noisy, may drop out */
         if (!rep.valid) { rep.m = last_good; S->sensor_dropouts++; } else last_good = rep.m;
-        rep.active = active; rep.landed = b.landed;
+        rep.active = active; rep.safe = safe; rep.landed = b.landed;
         rep.age0_ms = (int)age[0];
-        rep.cmd0_ok = isfinite(cmd[0].throttle) && isfinite(cmd[0].gimbal);
+        rep.cmd0_ok = plant_cmd_finite(&cmd[0]);
         rep.ts = ipc_now_ns();
         rep.crc = rep_crc(&rep);
         ipc_server_reply(token, &rep, sizeof rep);
     }
-    S->plant = b; S->active = active;
-    record_sample(&b, active);
+    S->plant = b; S->active = active; S->safe = safe;
+    record_sample(&b, safe ? 2 : active);
     S->landed = b.landed;
 }
 
@@ -271,8 +276,8 @@ static void role_ctrl(int idx) {
         cmd_t c;
         /* estimator: fuse the noisy packet, or coast if it was lost / failed its checks */
         if (!get_state(&est, &rep, &raw_have, &em)) continue;
-        if (idx == 0) ctrl_step(&em, &c); else ctrl_backup_step(&em, &c);   /* two independent designs */
-        if (idx == 0 && bugged) { c.throttle = 0.0; c.gimbal = 0.0; }
+        if (idx == 0) ctrl_primary(&em, &c); else ctrl_backup_step(&em, &c);   /* two independent designs */
+        if (idx == 0 && bugged) plant_cmd_bug(&c);   /* the plant defines what a plausible silent bug looks like */
         double wcet = (ipc_now_ns() - t_c0) / 1000.0;
         if (client_call(idx, &seq, M_SET, idx, A_NONE, &c, &rep) < 0) break;
         double lp = (ipc_now_ns() - t_loop) / 1000.0;
@@ -297,18 +302,24 @@ static void role_monitor(void) {
         rep_t rep;
         if (client_call(2, &seq, M_MON, 0, A_NONE, NULL, &rep) < 0 || rep.landed) break;
         if (!get_state(&est, &rep, &raw_have, &em)) continue;   /* envelope judged on filtered data */
-        if (rep.active != 0) continue;
-        int env = envelope_check(&em);
-        const char *why = NULL;
-        if (rep.age0_ms > 50) why = "primary heartbeat lost (>50 ms)";
-        else if (!rep.cmd0_ok) why = "primary command not finite";
-        else if (env == ENV_CLIMBING) why = "vehicle outside safety envelope (climbing)";
-        else if (env == ENV_TILT) why = "vehicle outside safety envelope (tilt)";
-        else if (env == ENV_CANNOT_STOP) why = "vehicle outside safety envelope (cannot stop in time)";
+        if (rep.safe) continue;                                 /* a safe action is already in force */
+        if (rep.active != 0 && !PLANT_MONITOR_ALWAYS) continue;
+        int env = plant_envelope(&em);                          /* independent vehicle-state supervision: never compares the two controllers */
+        const char *why = NULL; int reason = 0;
+        if (rep.active == 0 && rep.age0_ms > 50) { why = "primary heartbeat lost (>50 ms)"; reason = REASON_HEARTBEAT; }
+        else if (rep.active == 0 && !rep.cmd0_ok) { why = "primary command not finite"; reason = REASON_NONFINITE; }
+        else if (env) { why = plant_env_text(env); reason = env; }
         if (why) {
-            client_call(2, &seq, M_MON, 0, A_SWITCH, NULL, &rep);
-            event("MONITOR: %s -> switched to backup, killing primary", why);
-            kill(S->pid[R_PRIMARY], SIGKILL);   /* a runaway RT task must be stopped, not just ignored */
+            int act = plant_safe_action(reason, &em);           /* the plant decides WHAT the safe response is */
+            if (act == PSA_BACKUP) {
+                if (rep.active) continue;                       /* backup already in command */
+                client_call(2, &seq, M_MON, 0, A_SWITCH, NULL, &rep);
+                event("MONITOR: %s -> switched to backup, killing primary", why);
+                kill(S->pid[R_PRIMARY], SIGKILL);   /* a runaway RT task must be stopped, not just ignored */
+            } else {
+                client_call(2, &seq, M_MON, 0, act == PSA_HOLD ? A_HOLD : A_RETRACT, NULL, &rep);
+                event("MONITOR: %s -> safe action %s", why, act == PSA_HOLD ? "HOLD" : "RETRACT");
+            }
         }
     }
 }
@@ -349,7 +360,7 @@ static pid_t spawn_role(int role, int fault, double at) {
 }
 
 static int quiet;                                   /* bench mode: no per-mission console output */
-static double g_x0 = 120.0, g_z0 = 1500.0, g_vz0 = -80.0;
+static double g_scn[3] = PLANT_SCN_DEFAULT;        /* scenario: start conditions, meaning defined by the plant */
 
 static void run_mission(int mode, int fault, double at) {
     memset(S, 0, sizeof *S);
@@ -360,7 +371,7 @@ static void run_mission(int mode, int fault, double at) {
     S->f_est = mode != M_FULL_NOEST;
     S->f_crc = mode != M_FULL_NOCRC;
     int qnx = S->f_sup;                 /* supervisor restarts dead roles */
-    booster_init(&S->plant, g_x0, g_z0, g_vz0);
+    plant_init(&S->plant, g_scn);
     ipc_parent_init();
 
     setpgid(0, 0);                      /* own process group, so cleanup cannot hit the server */
@@ -395,18 +406,18 @@ static void run_mission(int mode, int fault, double at) {
         }
         if (!quiet && S->ticks / 500 > printed) {
             printed = S->ticks / 500;
-            printf("t=%6.1f z=%7.1f x=%6.1f vz=%6.1f vx=%5.1f th=%6.3f thr=%4.2f fuel=%5.0f ctl=%s\n",
-                   S->plant.t, S->plant.z, S->plant.x, S->plant.vz, S->plant.vx,
-                   S->plant.theta, S->plant.throttle, S->plant.fuel,
-                   S->active ? "BACKUP" : "primary");
+            char st[160]; plant_status(&S->plant, st, sizeof st);
+            printf("t=%6.1f %s ctl=%s\n", S->plant.t, st,
+                   S->safe ? "SAFE" : S->active ? "BACKUP" : "primary");
         }
     }
     usleep(100000);
     int outcome = S->landed;
-    if (!quiet) printf("RESULT %s mode=%s fault=%s t=%.2f vz=%.2f vx=%.2f x=%.1f ctl=%s restarts=%d sim_max_jitter_us=%.1f sim_misses=%llu wcet_us=%.1f/%.1f loop_us=%.1f/%.1f sim_tick_us=%.1f crc_rejects=%llu dropouts=%llu backup_age_ms=%d\n",
-           outcome == 1 ? "LANDED" : (outcome == 2 ? "CRASHED" : "TIMEOUT"),
-           mode_name[mode], fault_name[fault], S->plant.t, S->plant.vz, S->plant.vx, S->plant.x,
-           S->active ? "backup" : "primary", S->restarts, S->sim_max_jit_us,
+    char rtxt[128]; plant_result_text(&S->plant, rtxt, sizeof rtxt);
+    if (!quiet) printf("RESULT %s mode=%s fault=%s t=%.2f %s ctl=%s restarts=%d sim_max_jitter_us=%.1f sim_misses=%llu wcet_us=%.1f/%.1f loop_us=%.1f/%.1f sim_tick_us=%.1f crc_rejects=%llu dropouts=%llu backup_age_ms=%d\n",
+           plant_outcome(outcome),
+           mode_name[mode], fault_name[fault], S->plant.t, rtxt,
+           S->safe ? "safe" : S->active ? "backup" : "primary", S->restarts, S->sim_max_jit_us,
            (unsigned long long)S->sim_misses, S->wcet_us[0], S->wcet_us[1], S->loop_us[0], S->loop_us[1], S->sim_tick_us,
            (unsigned long long)S->crc_rejects, (unsigned long long)S->sensor_dropouts, S->backup_age_ms);
     unsigned n = S->ev_n < NEVENTS ? S->ev_n : NEVENTS;
@@ -444,12 +455,10 @@ static void bench(int mode, int fault, int trials, int csv_header) {
     int landed = 0, crashed = 0, other = 0, nrec = 0;
     double rec[1024], worst_jit = 0, worst_wcet = 0, worst_loop = 0;
     if (trials > 1000) trials = 1000;
-    if (csv_header) printf("CSV,mode,fault,noise_scale,dropout_p,trial,fault_at_s,x0,z0,vz0,outcome,touchdown_vz,restarts,recovery_ms,max_jitter_us,jitter_misses,wcet_us,loop_us,crc_rejects,dropouts\n");
+    if (csv_header) printf("CSV,mode,fault,noise_scale,dropout_p,trial,fault_at_s," PLANT_CSV_SCN ",outcome," PLANT_CSV_FINAL ",restarts,recovery_ms,max_jitter_us,jitter_misses,wcet_us,loop_us,crc_rejects,dropouts\n");
     for (int i = 0; i < trials; i++) {
-        g_x0 = -100 + 200.0 * (rand_r(&seed) % 1000) / 1000.0;
-        g_z0 = 1200 + 600.0 * (rand_r(&seed) % 1000) / 1000.0;
-        g_vz0 = -60 - 40.0 * (rand_r(&seed) % 1000) / 1000.0;
-        double at = 4.0 + 8.0 * (rand_r(&seed) % 1000) / 1000.0;
+        double at;
+        plant_bench_scenario(&seed, g_scn, &at);
         run_mission_forked(mode, fault, at);
         double r = recovery_ms();
         if (S->landed == 1) landed++; else if (S->landed == 2) crashed++; else other++;
@@ -459,13 +468,13 @@ static void bench(int mode, int fault, int trials, int csv_header) {
         double lp = S->loop_us[0] > S->loop_us[1] ? S->loop_us[0] : S->loop_us[1];
         if (w > worst_wcet) worst_wcet = w;
         if (lp > worst_loop) worst_loop = lp;
-        const char *res = S->landed == 1 ? "LANDED" : (S->landed == 2 ? "CRASHED" : "TIMEOUT");
-        printf("TRIAL %d mode=%s fault=%s at=%.2f start=(x%.0f,z%.0f,vz%.0f) %s touchdown_vz=%.2f restarts=%d recovery_ms=%.0f max_jitter_us=%.1f misses=%llu\n",
-               i + 1, mode_name[mode], fault_name[fault], at, g_x0, g_z0, g_vz0, res, S->plant.vz,
+        const char *res = plant_outcome(S->landed);
+        printf("TRIAL %d mode=%s fault=%s at=%.2f start=(" PLANT_START_FMT ") %s " PLANT_CSV_FINAL "=%.2f restarts=%d recovery_ms=%.0f max_jitter_us=%.1f misses=%llu\n",
+               i + 1, mode_name[mode], fault_name[fault], at, g_scn[0], g_scn[1], g_scn[2], res, plant_final(&S->plant),
                S->restarts, r, S->sim_max_jit_us, (unsigned long long)S->sim_misses);
-        printf("CSV,%s,%s,%.2f,%.3f,%d,%.2f,%.1f,%.1f,%.1f,%s,%.2f,%d,%.0f,%.1f,%llu,%.2f,%.2f,%llu,%llu\n",
-               mode_name[mode], fault_name[fault], g_noise_scale, g_dropout_p, i + 1, at, g_x0, g_z0, g_vz0, res,
-               S->plant.vz, S->restarts, r, S->sim_max_jit_us, (unsigned long long)S->sim_misses, w, lp,
+        printf("CSV,%s,%s,%.2f,%.3f,%d,%.2f," PLANT_CSV_SCN_FMT ",%s,%.2f,%d,%.0f,%.1f,%llu,%.2f,%.2f,%llu,%llu\n",
+               mode_name[mode], fault_name[fault], g_noise_scale, g_dropout_p, i + 1, at, g_scn[0], g_scn[1], g_scn[2], res,
+               plant_final(&S->plant), S->restarts, r, S->sim_max_jit_us, (unsigned long long)S->sim_misses, w, lp,
                (unsigned long long)S->crc_rejects, (unsigned long long)S->sensor_dropouts);
         fflush(stdout);
     }
@@ -483,20 +492,22 @@ static void json_str(FILE *f, const char *s) {
 }
 
 static void send_run_json(FILE *f) {
-    const char *res = S->landed == 1 ? "LANDED" : (S->landed == 2 ? "CRASHED" : "TIMEOUT");
+    const char *res = plant_outcome(S->landed);
+    char rj[160]; plant_result_json(&S->plant, rj, sizeof rj);
     fprintf(f, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\n"
                "Cache-Control: no-store\r\nConnection: close\r\n\r\n");
-    fprintf(f, "{\"mode\":\"%s\",\"fault\":\"%s\",\"at\":%.1f,\"result\":\"%s\",\"t\":%.2f,\"vz\":%.2f,\"vx\":%.2f,"
-               "\"x\":%.1f,\"restarts\":%d,\"ctl\":\"%s\",\"jit_max_us\":%.1f,\"jit_miss\":%llu,\"ticks\":%llu,"
+    fprintf(f, "{\"plant\":\"" PLANT_NAME "\",\"channels\":[" PLANT_CHANNELS "],"
+               "\"mode\":\"%s\",\"fault\":\"%s\",\"at\":%.1f,\"result\":\"%s\",\"t\":%.2f,%s,"
+               "\"restarts\":%d,\"ctl\":\"%s\",\"jit_max_us\":%.1f,\"jit_miss\":%llu,\"ticks\":%llu,"
                "\"wcet_us\":[%.1f,%.1f],\"loop_us\":[%.1f,%.1f],\"tick_us\":%.1f,\"crc_rejects\":%llu,\"dropouts\":%llu,\"backup_age_ms\":%d,\"samples\":[",
-            mode_name[S->mode], fault_name[S->fault], S->at, res, S->plant.t, S->plant.vz,
-            S->plant.vx, S->plant.x, S->restarts, S->active ? "backup" : "primary", S->sim_max_jit_us,
+            mode_name[S->mode], fault_name[S->fault], S->at, res, S->plant.t, rj,
+            S->restarts, S->safe ? "safe" : S->active ? "backup" : "primary", S->sim_max_jit_us,
             (unsigned long long)S->sim_misses, (unsigned long long)S->ticks, S->wcet_us[0], S->wcet_us[1], S->loop_us[0], S->loop_us[1],
             S->sim_tick_us, (unsigned long long)S->crc_rejects, (unsigned long long)S->sensor_dropouts, S->backup_age_ms);
     for (int i = 0; i < S->nsamp; i++) {
         sample_t *p = &S->samp[i];
-        fprintf(f, "%s[%.3f,%.1f,%.1f,%.2f,%.2f,%.4f,%.3f,%.4f,%.0f,%d]", i ? "," : "",
-                p->t, p->x, p->z, p->vx, p->vz, p->th, p->thr, p->gim, p->fuel, p->act);
+        fprintf(f, i ? "," PLANT_SAMPLE_FMT : PLANT_SAMPLE_FMT,
+                p->t, p->c[0], p->c[1], p->c[2], p->c[3], p->c[4], p->c[5], p->c[6], p->c[7], p->act);
     }
     fprintf(f, "],\"events\":[");
     unsigned n = S->ev_n < NEVENTS ? S->ev_n : NEVENTS;

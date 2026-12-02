@@ -1,6 +1,6 @@
 # Touchdown
 
-**A fault-injection and recovery testbed for safety-critical control on QNX 8.0.** A simulated vertical-landing rocket booster is flown by a flight computer that is deliberately attacked with killed processes, crashes, hangs, memory leaks, CPU hogs, silent logic bugs and corrupted messages, and then *measured*: over **730 trials on QNX 8.0 in QEMU**, we find out which design layer saves the flight, how fast, and what it cannot do.
+**A fault-injection and recovery testbed for safety-critical control on QNX 8.0.** A simulated vertical-landing rocket booster is flown by a flight computer that is deliberately attacked with killed processes, crashes, hangs, memory leaks, CPU hogs, silent logic bugs and corrupted messages, and then *measured*: over **730 trials on QNX 8.0 in QEMU**, we find out which design layer saves the flight, how fast, and what it cannot do. The same supervisory architecture is then run against a **second, very different simulated plant** (a single-axis instrument inserted into compliant tissue, **450 more QNX trials**), where the plant itself defines what the safe response is.
 
 > **Educational simulation. Not flight software, not certified, not for any real vehicle.** All timings are virtual-clock timings from QEMU emulation, not hardware latency.
 
@@ -8,7 +8,9 @@
 
 Software for vehicles, robots and other safety-critical systems must keep working when a part of it fails. In practice the failure-handling design (restart, redundancy, monitoring) is argued from diagrams, and rarely measured early. Teams building on QNX need a cheap way to ask: *if this process crashes, hangs, goes silently wrong, or its messages are corrupted, does the system still do its job, and which mechanism is responsible?*
 
-Touchdown is a small, open, reproducible answer for QNX: a worked **redundancy pattern** (independent backup controller, safety monitor, supervisor, integrity-checked messages), a **fault-injection and ablation harness** you can point at your own design, and a **codelab** that teaches the QNX features behind it. Vertical landing is the test subject because it is unforgiving: there is no safe state to stop in, so every failure shows up as a crash or a landing.
+Touchdown is a small, open, reproducible answer for QNX: a worked **redundancy pattern** (independent backup controller, safety monitor, supervisor, integrity-checked messages), a **fault-injection and ablation harness** you can point at your own design, and a **codelab** that teaches the QNX features behind it. Vertical landing is the first test subject because it is unforgiving: there is no safe state to stop in, so every failure shows up as a crash or a landing. The second plant has the opposite property: an instrument inside tissue *can* hold or retract. The architecture is written against a small plant interface (`src/plant.h`) so that **the monitor decides when the system is unsafe and the plant decides what the safe response is**.
+
+Why this pattern matters beyond rockets: any robot or vehicle whose controller can fail while an actuator is moving needs the same questions answered (surgical and other medical robots, factory and warehouse robots, drones, vehicles). QNX describes surgical robotics among the markets its real-time OS serves ([The Robot Report](https://www.therobotreport.com/in-surgical-robotics-buying-time-can-save-lives-explains-blackberry-qnx/)). Touchdown does not claim to be any of those systems. It is an educational, measurable pattern.
 
 ## Why a real-time OS like QNX
 
@@ -41,10 +43,41 @@ Same code, same fault, same moment (a `kill` of the flight controller 8 s into t
 | Recovery | Supervisor restarted the controller about 11 ms after the kill | Nothing restarts it |
 | Sim-loop jitter (max) | 3.5 us, 0 misses | 4,637 us, 12 misses |
 
+## One architecture, two simulated plants
+
+The same program (`src/touchdown.c`: priorities, message passing, supervisor, monitor, diverse backup, CRC, fault injection, ablation harness) was compiled against two plant models through `src/plant.h`. Each plant supplies its physics, sensors, two separately written controllers, a safety envelope and its own safe response. To be exact: this is **one supervisory architecture tested against two simulated plant models**, not two real machines.
+
+| | Plant 1: booster (`src/plant_booster.h`) | Plant 2: instrument insertion (`src/instrument.h`) |
+|---|---|---|
+| Model | planar vertical landing, 1 kHz | single-axis tip entering a viscoelastic tissue block (`F = k*x + c*v`, after contact), 1 kHz |
+| Safe response | none that stops the vehicle; the only useful response is a better controller (backup takes over) | HOLD or RETRACT, chosen by the plant; a lost controller still gets the backup |
+| Envelope (filtered state only) | tilt, climbing, cannot stop in time | force limit, depth limit |
+| Silent bug means | commands zero thrust | drives forward at full speed |
+| Success | soft landing | target reached and held, no damage (COMPLETED); or the safe action finished (SAFE_STOP) |
+
+Instrument results, QNX 8.0 in QEMU, 10 trials per cell, identical scenarios (450 trials; full tables with 95% intervals in [`docs/ablation-results-instrument.md`](docs/ablation-results-instrument.md), raw rows in `results/qnx-instrument/results.csv`). **No harm** = COMPLETED + SAFE_STOP, so it is not the same as finishing the task:
+
+| Architecture | No harm, 60 single-fault trials | of which task completed | No harm, 10 double-fault trials | No harm, 20 no-fault trials |
+|---|---|---|---|---|
+| naive | 0 | 0 | 0 | 20 |
+| + real-time priorities | 0 | 0 | 0 | 20 |
+| + supervisor restart | 10 (kill only) | 10 | 0 | 20 |
+| + independent backup and monitor (no restart) | 60 | 40 | 10 (3 completed, 7 safe stop) | 20 |
+| **full architecture** | **60** | **40** | **10 (all completed)** | **20** |
+
+What the instrument data supports:
+- As on the booster, real-time priorities alone saved no faulted flight (0 of 60).
+- A silent bug (the primary drives forward at full speed) was never completed by the full architecture, but it did no harm in 20 of 20 flights (with and without degraded sensors): the monitor tripped the depth or force envelope and the plant's RETRACT finished (median about 0.67 s from injection to the safe action, virtual time).
+- A double fault left the backup-plus-monitor architecture without a supervisor with no tissue damage in 10 of 10 flights (3 completed, 7 safe stops), where the same architecture on the booster landed 0 of 20. The reason is a plant-level difference, stated plainly: the instrument plant keeps the monitor's envelope armed after the backup takes over (`PLANT_MONITOR_ALWAYS`), and a safe state exists. The full architecture completed all 10.
+- Median recovery (virtual time): kill 11 ms (supervisor restart), hang and corrupt bus 56 to 58 ms (monitor failover).
+
+Limits specific to this plant: it is an **educational simulation, not a medical device, not clinical software, and makes no certification claim**. Stiffness, damping, force and depth limits and sensor noise are **illustrative values chosen for the simulation, not measured tissue data**. RETRACT uses the true tip and surface positions, a simulation shortcut. Each cell has 10 trials. The controllers were tuned on a scenario family; a host check on two other scenario seeds (`test/inst_host.c`) also completed 300 of 300 for each controller, but this is still a simulation.
+
 ## Start here
 
 - **Codelab (tutorial):** [`docs/codelab.md`](docs/codelab.md). Build the control loop step by step on QNX 8.0 in QEMU.
-- **Ablation results:** [`docs/ablation-results.md`](docs/ablation-results.md) and the raw rows in `results/qnx/results.csv`.
+- **Ablation results:** [`docs/ablation-results.md`](docs/ablation-results.md) and the raw rows in `results/qnx/results.csv` (booster); [`docs/ablation-results-instrument.md`](docs/ablation-results-instrument.md) and `results/qnx-instrument/results.csv` (instrument).
+- **Design note for the plant interface:** [`docs/design-plant-interface.md`](docs/design-plant-interface.md).
 - **Timing and trace evidence:** [`docs/timing-results.md`](docs/timing-results.md), [`docs/trace-kill-recovery.md`](docs/trace-kill-recovery.md).
 - **Run it:** "Build and run" below. Tested with QNX SDP 8.0, target x86_64, QEMU 11.1.0.
 
@@ -80,12 +113,12 @@ Planned: restricted process privileges (`procmgr_ability`).
 
 - `sim`: the plant and the **message server**. It owns the planar booster model (altitude, drift, tilt, gimbal, throttle limits, fuel), runs it at 1 kHz from a timer pulse, and is the only writer of vehicle state and commands.
 - `primary` / `backup`: 100 Hz landing controllers (clients of the sim) with **different designs**. The primary tracks a braking-speed curve; the backup is energy-based (stop-height ignition, feed-forward on the required deceleration, time-to-go lateral guidance) and shares no code with the primary.
-- `monitor`: polls the sim by message for the primary's heartbeat age (>50 ms = failure), command sanity, and a **vehicle safety envelope** (climbing, excessive tilt, or needing more deceleration than is safely available, judged from vehicle state only), then fails over to the backup and kills the faulty primary.
+- `monitor`: **independent vehicle-state supervision.** It polls the sim by message for the primary's heartbeat age (>50 ms = failure), command sanity, and a **safety envelope** judged from the filtered vehicle state only (for the booster: climbing, excessive tilt, or needing more deceleration than is safely available). It never compares the two controllers' commands. When it trips, `plant_safe_action()` says what to do: switch to the backup and kill the faulty primary, or apply the plant's own HOLD or RETRACT.
 - `supervisor`: restarts any dead controller or monitor.
-- `chaos`: injects `kill`, `segv`, `hang`, `leak`, `hog` and `bug` (a silent logic bug: the primary keeps running and heartbeating but commands zero thrust) at a chosen time.
+- `chaos`: injects `kill`, `segv`, `hang`, `leak`, `hog`, `bug`, `corrupt` and `double` at a chosen time. `bug` is a silent logic bug defined by the plant: the primary keeps running and heartbeating but sends a harmful command (booster: zero thrust; instrument: full-speed forward).
 - `touchdown serve`: small HTTP server that runs a mission on request and returns the recorded flight as JSON for the dashboard.
 - `touchdown bench`: repeat trials with random starts and fault times, reporting landings and recovery latency.
-- `booster.h`: portable physics and controller, also compiled and tested on a normal PC (`test/`).
+- `plant.h`: the plant interface. `plant_booster.h` wraps the original `booster.h` / `noise.h` / `estimator.h` unchanged; `instrument.h` is the second plant. `touchdown_inst.c` builds the same program against the instrument. `booster.h` is also compiled and tested on a normal PC (`test/`).
 
 **Naive mode** is the same binary with: no real-time priorities, no monitor, no restarts.
 
@@ -108,20 +141,21 @@ Planned: restricted process privileges (`procmgr_ability`).
 Tested with: **QNX Software Development Platform 8.0** on Windows, target `x86_64` (`qcc -Vgcc_ntox86_64`), **QEMU 11.1.0** (TCG), image built with `mkqnximage`.
 
 1. Open a QNX shell: `qnxshell.bat` (edit the paths at its top if your install differs).
-2. Build, boot the VM and copy files: `prepare.bat` (runs `build.bat touchdown -lm -lsocket`, boots `vm.bat`, copies `build\touchdown`, `web\index.html` and the test scripts with scp; password `root` on the dev image).
+2. Build, boot the VM and copy files: `prepare.bat` (runs `build.bat touchdown -lm -lsocket` and `build.bat touchdown_inst -lm -lsocket`, boots `vm.bat`, copies `build\touchdown`, `build\touchdown_inst`, `web\index.html` and the test scripts with scp; password `root` on the dev image). scp does not keep the execute bit, so in the VM run `chmod +x /tmp/touchdown /tmp/touchdown_inst /tmp/rocket_rm /tmp/rocket_ctl` once.
 3. Quit that VM with Ctrl+A then X (never by closing the window), then boot with the virtual clock: `vm.bat icount`
 4. In the VM, run one of:
    - `/tmp/touchdown serve 8080 /tmp/index.html` then open `http://localhost:8080`, choose a fault, press **Run A/B**.
    - `sh /tmp/matrix.sh`: 11 fault cases, compact report.
    - `sh /tmp/trials.sh`: repeat trials with recovery latency.
    - `sh /tmp/experiment.sh 10`: the ablation study (writes `/tmp/results.csv`; `get_results.bat` copies it out, then `python tools\analyze.py results\qnx\results.csv docs\ablation-results.md`).
+   - `/tmp/touchdown_inst qnx hang 5`: one flight of the second plant. The instrument ablation: `BIN=/tmp/touchdown_inst OUT=/tmp/results_inst.csv CONDS="none:1:0.01 none:3:0.10 kill:1:0.01 hang:1:0.01 bug:1:0.01 corrupt:1:0.01 double:1:0.01 bug:3:0.10 hang:3:0.10" sh /tmp/experiment.sh 10 naive rt rt_sup rt_backup qnx`, then `get_results_inst.bat` and `python tools\analyze.py results\qnx-instrument\results.csv docs\ablation-results-instrument.md`.
    - `sh /tmp/rm_demo.sh`: the resource manager demo (`prepare.bat` builds `rocket_rm` and `rocket_ctl` too).
    - `sh /tmp/trace.sh`: kernel trace of a kill and recovery (then `trace_get.bat`, `trace_print.bat`, `tools/trace_summary.py`).
 
 Command-line runs without the dashboard: `/tmp/touchdown qnx kill 8`, `/tmp/touchdown naive kill 8` (mode, fault, injection time in simulated seconds); `/tmp/touchdown bench qnx hang 10`.
-Faults: `none kill segv hang leak hog bug corrupt`.
+Faults: `none kill segv hang leak hog bug corrupt double`.
 
-Host-side tests (normal PC, gcc, no QNX needed): `gcc -O2 -o sim_host test/sim_host.c -lm && ./sim_host`; `test/ctrl_sweep.c` compares the two controllers on 300 random starts (primary landed 253, backup 287; the backup was tuned on a different set); `test/env_test.c` checks the safety envelope (0 false alarms in 300 healthy flights, 98 of 100 landings after a silent zero-thrust bug).
+Host-side tests (normal PC, gcc, no QNX needed): `gcc -O2 -DPLANT_INSTRUMENT -o inst_host test/inst_host.c -lm && ./inst_host 0` (instrument controllers, 300 scenarios; argument 0 primary, 1 backup); `gcc -O2 -o sim_host test/sim_host.c -lm && ./sim_host`; `test/ctrl_sweep.c` compares the two controllers on 300 random starts (primary landed 253, backup 287; the backup was tuned on a different set); `test/env_test.c` checks the safety envelope (0 false alarms in 300 healthy flights, 98 of 100 landings after a silent zero-thrust bug).
 The IPC layer in `src/ipc.h` has a Linux stand-in so the program logic can be tested on a normal PC; QNX is the real target.
 
 ## Fault-resilience ablation study (QNX, 730 trials)
@@ -180,15 +214,15 @@ Limits: this is a separate demonstration; the fault-injection experiments above 
 ## Repository layout
 
 ```
-src/        touchdown.c (main program), rocket_rm.c / rocket_ctl.c / rocket_dev.h (resource manager and client), ipc.h (QNX message passing + host stand-in), booster.h (physics + controllers),
+src/        touchdown.c (main program, written against plant.h), touchdown_inst.c (same program built for the instrument plant), plant.h / plant_booster.h / instrument.h (the plant interface and the two plants), rocket_rm.c / rocket_ctl.c / rocket_dev.h (resource manager and client), ipc.h (QNX message passing + host stand-in), booster.h (physics + controllers),
             noise.h (sensor model), estimator.h, pkt.h (CRC-32, RNG),
             flight1.c, jitter.c, tcp_hello.c (earlier experiments)
 web/        index.html (dashboard)
 scripts/    matrix.sh, trials.sh, experiment.sh, trace.sh (run inside the VM), step1.sh (flight1 test)
-results/    qnx/results.csv (raw trial rows from the ablation study; QNX only)
+results/    qnx/results.csv (booster ablation, 730 trials), qnx-instrument/results.csv (instrument ablation, 450 trials); QNX only
 test/       host-side physics/controller tests
 tools/      trace_summary.py, analyze.py (ablation statistics)
-docs/       timing-results.md, trace-kill-recovery.md, ablation-results.md
+docs/       timing-results.md, trace-kill-recovery.md, ablation-results.md, ablation-results-instrument.md, design-plant-interface.md, codelab.md
 *.bat       Windows helpers: qnxshell, build, deploy, vm, prepare, trace_*, step1_prepare
 ```
 
@@ -199,7 +233,7 @@ The author ran every build and test on QNX 8.0 themselves, made the project deci
 
 ## Limitations
 
-- Planar (2-D) physics and simplified actuators. Starts and fault times are randomised within a fixed range, always the same descent profile family.
+- Planar (2-D) booster physics, a one-axis instrument model, and simplified actuators in both. Starts and fault times are randomised within a fixed range, always the same descent profile family.
 - Two controllers cannot vote: the monitor decides from a vehicle-state safety envelope, which a production system would back with a third channel.
 - Telemetry for the dashboard still uses POSIX shared memory (written by the sim, read after the run); the control path itself uses message passing.
 - The leak fault checks its own 64 MB budget rather than relying on a system out-of-memory kill.
