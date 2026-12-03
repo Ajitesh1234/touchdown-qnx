@@ -11,6 +11,7 @@
 6. Message integrity with sequence numbers and CRC-32.
 7. A QNX resource manager that presents hardware as `/dev/...` files.
 8. Kernel evidence with `tracelogger` and a reproducible ablation experiment.
+9. How to swap the plant: the same supervisory architecture, tested against a second simulated plant model, with the plant deciding what the safe response is.
 
 Estimated time: 2 to 3 hours (our estimate; we have not timed a first-time reader). Level: you can read C and use a command line.
 
@@ -260,6 +261,78 @@ Read this table carefully, because it is the lesson of the codelab:
 
 ---
 
+## Step 10. Swap the plant: the same architecture against a second plant
+
+Everything so far flew a booster. The architecture (roles, priorities, message passing, CRC, supervisor, monitor, backup, fault injection) is written against a small plant interface in `src/plant.h`, so we can run **one supervisory architecture against two simulated plant models**. The second plant is a single-axis surgical instrument tip inserted into a block of compliant tissue (`src/instrument.h`). It is illustrative and educational only: the tissue parameters are not measured, and it is not a medical device.
+
+**1. Look at the swap.** The whole second program is three lines (`src/touchdown_inst.c`):
+
+```
+#define PLANT_INSTRUMENT
+#include "touchdown.c"
+```
+
+`plant.h` includes `plant_booster.h` by default and `instrument.h` when `PLANT_INSTRUMENT` is defined. A plant supplies the physics, the sensors, two separately written controllers, a safety envelope and its own definition of the safe response. Read the comment block at the top of `src/plant.h`: it lists everything a plant must provide.
+
+**2. Build it** (Windows, in a window opened by `qnxshell.bat`, from the repo folder):
+
+```
+build.bat touchdown_inst -lm -lsocket
+```
+
+Copy it into the VM with `prepare.bat` (it builds and copies both programs), then at the **QNX VM shell** (the `#` prompt):
+
+```
+chmod +x /tmp/touchdown_inst
+/tmp/touchdown_inst naive hang 5
+/tmp/touchdown_inst qnx hang 5
+/tmp/touchdown_inst qnx bug 5
+```
+
+The arguments are the same as for the booster: mode, fault, and the second at which the fault is injected. The last line of each run starts with `RESULT` and gives the outcome (`COMPLETED`, `SAFE_STOP` or `DAMAGE`), the simulated time, the controller in command and the number of restarts.
+
+**3. Understand the one idea that changes.** The monitor decides **when** the system is unsafe: heartbeat older than 50 ms, a non-finite command, or the vehicle state leaving its envelope. It never compares the controllers' commands. The plant decides **what** the safe response is:
+
+| Plant | Safe response when the monitor trips | Why |
+|---|---|---|
+| Booster | `PSA_BACKUP`: hand over to the backup controller | There is no safe state in mid-air; the only option is to keep flying. |
+| Instrument | `PSA_HOLD` or `PSA_RETRACT`: stop, or back the tip out of the tissue | A safe state exists, so a stopped or retracted tip is a valid end of the run. |
+
+A second plant setting matters too: `PLANT_MONITOR_ALWAYS` is 0 for the booster and 1 for the instrument, so on the instrument the envelope stays armed even after the backup has taken over. That is why a second fault is still handled there.
+
+**Check.** One run per case, fault injected at 5.0 s, recorded on QNX 8.0 in QEMU 11.1.0 (the recordings embedded in `web/index.html`; peak force is in newtons, depth in millimetres, times are QEMU virtual-clock times). The outcome and the numbers you get will differ slightly, but the outcomes should match:
+
+| Fault | naive | full architecture (`qnx`) |
+|---|---|---|
+| `hang` | DAMAGE (peak force 3.7 N, depth 15.0 mm) | COMPLETED at t = 10.38 s, backup in command, 1 restart, peak force 1.39 N |
+| `bug` (silent full-speed forward) | DAMAGE (peak force 4.1 N, depth 15.01 mm) | SAFE_STOP at t = 10.69 s, peak force 2.56 N, depth 9.81 mm; the envelope tripped, the tip was never completed but never damaged tissue |
+| `double` | DAMAGE (peak force 3.7 N) | COMPLETED at t = 10.39 s, backup in command, 2 restarts, peak force 1.39 N |
+
+**Now the ablation, on the second plant.** Run the same experiment on the instrument build (it uses the `BIN`, `OUT` and `CONDS` variables at the top of `scripts/experiment.sh`), copy the rows out with `get_results_inst.bat` (Windows, with the VM booted by plain `vm.bat`), and summarise them on the PC:
+
+```
+python tools\analyze.py results\qnx-instrument\results.csv docs\ablation-results-instrument.md
+```
+
+Our 450 QNX trials (10 per cell), counting **no harm** = completed + safe stop:
+
+| Condition | naive and + real-time priorities | + backup and monitor | full |
+|---|---|---|---|
+| no fault, and with degraded sensors | 10/10 | 10/10 | 10/10 |
+| `kill` | 0/10 | 10/10 | 10/10 |
+| `hang`, `corrupt` | 0/10 | 10/10 (10 completed) | 10/10 (10 completed) |
+| `bug` (and with degraded sensors) | 0/10 | 10/10 (all safe stops) | 10/10 (all safe stops) |
+| `double` | 0/10 | 10/10 (3 completed, 7 safe stops) | 10/10 (10 completed) |
+
+What this shows, and what it does not:
+
+- Real-time priorities alone saved **0 of 60** single-fault trials, exactly as on the booster. Timing discipline is necessary, but it is not redundancy.
+- A silent bug was never *completed*, but all 20 runs (with and without degraded sensors) did no harm: the monitor tripped the force or depth envelope and the plant's safe action finished. The median time from injection to the safe action was about 0.67 s of virtual time.
+- **The contrast to remember:** on the booster, the backup-plus-monitor version saved 0 of 20 double-fault flights; on the instrument, the same layers gave 10 of 10 no-harm. The difference is the plant: a safe state exists, and the monitor stays armed after the takeover. The architecture is the same; what the plant allows is not.
+- 10 trials per cell is small, the tissue and sensor numbers are illustrative, and nothing here is a statement about a real medical system.
+
+---
+
 ## Troubleshooting (things that cost us time)
 
 | Symptom | Cause and fix |
@@ -280,7 +353,7 @@ Read this table carefully, because it is the lesson of the codelab:
 2. Raise the heartbeat threshold from 50 ms to 200 ms. What happens to hang recovery and to landing success?
 3. Run the resource manager at a real-time priority and measure the read-to-write loop again.
 4. Restrict `chaos` so it cannot send signals to the monitor, using QNX process abilities (`procmgr_ability`). (We have not done this one.)
-5. Replace the booster with another plant (a drone altitude hold) and re-run the ablation. Which layers still matter?
+5. Add a third plant (for example a drone altitude hold) by implementing the interface in `src/plant.h` and a new header, then re-run the ablation. Which layers still matter, and what is that plant's safe response?
 
 ## Where to go next
 
