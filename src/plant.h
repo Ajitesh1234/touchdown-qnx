@@ -16,7 +16,7 @@
  *   estimator  est_update(&e, &m_or_NULL, dt, &out)                        (NULL = coast)
  *   safety     plant_envelope(&m) -> 0 or a reason code   plant_env_text(code)
  *              plant_safe_action(reason, &m) -> PSA_BACKUP | PSA_HOLD | PSA_RETRACT
- *              plant_safe_cmd(&p, safe, &cmd)   the command that implements HOLD or RETRACT
+ *              plant_safe_cmd(&p, safe, &cmd)   the command that implements HOLD or RETRACT (only RETRACT is selected today)
  *   faults     plant_cmd_bug(&c)   a plausible silent software bug   plant_cmd_finite(&c)
  *   reporting  plant_sample(&p, float c[8])  plant_outcome(code)  plant_status(&p, buf, n)
  *              plant_result_text / plant_result_json / plant_final  and the PLANT_* macros below

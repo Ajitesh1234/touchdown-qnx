@@ -1,7 +1,8 @@
 #!/bin/sh
 # Fault-resilience ablation experiment, run inside the QNX VM (boot with: vm.bat icount).
 #   sh /tmp/experiment.sh [TRIALS] [MODE ...]
-# Default 10 trials per cell, all modes. Rows are appended to /tmp/results.csv after every cell, so you
+# Default 10 trials per cell, all modes. The default CONDS below are the nine single-fault conditions; the booster study
+# also has two double-fault conditions: CONDS="<the nine> double:1:0.01 double:3:0.10" (see README, section Build and run). Rows are appended to /tmp/results.csv after every cell, so you
 # can stop at any time (Ctrl+C) and keep what finished. Every cell uses the same random scenarios
 # (same seed), so modes are compared on identical starting conditions and fault times.
 # Second plant (instrument): BIN=/tmp/touchdown_inst OUT=/tmp/results_inst.csv sh /tmp/experiment.sh 10 naive rt rt_sup rt_backup qnx

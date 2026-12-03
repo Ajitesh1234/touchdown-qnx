@@ -11,7 +11,9 @@
  * Outcome codes (plant_t.landed): 0 running, 1 task COMPLETED, 2 tissue DAMAGE, 3 SAFE_STOP (safe action finished).
  *
  * The safe response differs from the booster's: a booster that has lost its controller has no state it can
- * simply stop in, but an instrument can HOLD or RETRACT. The plant, not the monitor, defines that response. */
+ * simply stop in, but an instrument can stop or back out. The plant, not the monitor, defines that response.
+ * In this model a monitor envelope trip selects RETRACT, and a lost heartbeat or non-finite command selects the
+ * backup. A HOLD command is implemented in plant_safe_cmd but plant_safe_action never selects it. */
 #ifndef INSTRUMENT_H
 #define INSTRUMENT_H
 #include <math.h>
@@ -167,7 +169,7 @@ static inline int plant_safe_action(int reason, const meas_t *m) {
     if (reason == REASON_HEARTBEAT || reason == REASON_NONFINITE) return PSA_BACKUP;
     return PSA_RETRACT;
 }
-/* HOLD: command zero speed. RETRACT: back out slowly until the tip is I_CLEAR outside the tissue, then stop.
+/* HOLD: command zero speed (implemented, but never selected by plant_safe_action). RETRACT: back out slowly until the tip is I_CLEAR outside the tissue, then stop.
  * Simulation shortcut: the safe-state logic here uses the true tip and surface positions (a plant-side driver that
  * owns its own position and contact sensing). It does not depend on either controller. */
 static inline void plant_safe_cmd(plant_t *p, int safe, cmd_t *c) {

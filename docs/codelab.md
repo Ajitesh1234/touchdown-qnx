@@ -296,7 +296,10 @@ The arguments are the same as for the booster: mode, fault, and the second at wh
 | Plant | Safe response when the monitor trips | Why |
 |---|---|---|
 | Booster | `PSA_BACKUP`: hand over to the backup controller | There is no safe state in mid-air; the only option is to keep flying. |
-| Instrument | `PSA_HOLD` or `PSA_RETRACT`: stop, or back the tip out of the tissue | A safe state exists, so a stopped or retracted tip is a valid end of the run. |
+| Instrument, force or depth envelope violated | `PSA_RETRACT`: back the tip out until it is 1 mm clear of the tissue, then stop | A safe state exists, so a retracted tip is a valid end of the run. |
+| Instrument, heartbeat lost or non-finite command | `PSA_BACKUP`: the backup controller takes over | Same as the booster: a better controller, not a stop. |
+
+The plant also implements a `PSA_HOLD` command (zero speed), but nothing in `plant_safe_action` selects it yet, so this step does not demonstrate it. Adding a trigger for it and testing it is a good exercise.
 
 A second plant setting matters too: `PLANT_MONITOR_ALWAYS` is 0 for the booster and 1 for the instrument, so on the instrument the envelope stays armed even after the backup has taken over. That is why a second fault is still handled there.
 
@@ -326,6 +329,7 @@ Our 450 QNX trials (10 per cell), counting **no harm** = completed + safe stop:
 
 What this shows, and what it does not:
 
+- Limit to know about: the monitor checks the primary's heartbeat and command, not the backup's. A backup that hangs or misbehaves *after* takeover is caught only by the envelope on the instrument, and not by the monitor on the booster. The double-fault test kills the backup, which the supervisor restarts; it does not test a hung or invalid backup.
 - Real-time priorities alone saved **0 of 60** single-fault trials, exactly as on the booster. Timing discipline is necessary, but it is not redundancy.
 - A silent bug was never *completed*, but all 20 runs (with and without degraded sensors) did no harm: the monitor tripped the force or depth envelope and the plant's safe action finished. The median time from injection to the safe action was about 0.67 s of virtual time.
 - **The contrast to remember:** on the booster, the backup-plus-monitor version saved 0 of 20 double-fault flights; on the instrument, the same layers gave 10 of 10 no-harm. The difference is the plant: a safe state exists, and the monitor stays armed after the takeover. The architecture is the same; what the plant allows is not.

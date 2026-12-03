@@ -212,8 +212,8 @@ footer p{max-width:60em;margin:0 0 8px}
 </div></section>
 
 <section class="s" id="instrument" style="padding-top:0"><div class="wrap">
-  <h2>Same architecture. A different machine.</h2>
-  <p class="lead">A falling booster has nowhere safe to stop. A tool inside tissue does: it can hold, or back out. The same QNX processes now run against a second simulated plant, a single-axis instrument entering a compliant tissue block, and <b>the plant defines the safe response</b>. Educational simulation: the tissue values are illustrative, and this is not a medical device.</p>
+  <h2>Same architecture. A different plant.</h2>
+  <p class="lead">A falling booster has nowhere safe to stop. A tool inside tissue does: it can back out. The same QNX processes now run against a second simulated plant, a single-axis instrument entering a compliant tissue block, and <b>the plant defines the safe response</b>. Educational simulation: the tissue values are illustrative, and this is not a medical device.</p>
 
   <div class="deck"><div class="seg" id="ifaultSeg" role="group" aria-label="Fault to inject into the instrument run"></div></div>
   <p class="explain" id="iexplain"></p>
@@ -245,7 +245,7 @@ footer p{max-width:60em;margin:0 0 8px}
   </div>
   <div class="compare">
     <div><h3>Booster</h3>No safe state exists. When the monitor trips, the only useful response is a better controller: it hands over to the backup.</div>
-    <div><h3>Instrument</h3>A safe state exists. The monitor still decides <i>when</i> the system is unsafe, but the plant decides <i>what</i> to do: let the backup finish, or hold, or retract.</div>
+    <div><h3>Instrument</h3>A safe state exists. The monitor still decides <i>when</i> the system is unsafe, but the plant decides <i>what</i> to do: let the backup finish, or retract.</div>
   </div>
   <p class="limits"><b>Limits.</b> Educational simulation. Not a medical device, no clinical or certification claim. Stiffness, damping, force and depth limits and sensor noise are illustrative values chosen for the simulation, not measured tissue data. 10 trials per cell. In the retract case the safe stop uses the true tip and surface positions, a simulation shortcut. Times are QEMU virtual-clock times, not hardware latency. Both controllers were tuned on a scenario family; a host check on other random scenarios completed 300 of 300 for each.</p>
 </div></section>
@@ -268,7 +268,7 @@ footer p{max-width:60em;margin:0 0 8px}
       <p>A planner process freezes at highway speed. An independent monitor that only sees vehicle state hands control to a simpler controller that brings the car to a safe stop.</p>
       <p class="map"><b>In Touchdown:</b> the safety envelope check and the backup controller. Hang recovery took a median of 58 ms of simulated time.</p></div></article>
     <article><h3>Surgical and medical robots</h3><div>
-      <p>The motion controller starts sending wrong commands. A watchdog with its own view of the tool position holds the instrument still instead of trusting the bad output.</p>
+      <p>The motion controller starts sending wrong commands. A watchdog with its own view of the tool position backs the instrument out of the tissue instead of trusting the bad output.</p>
       <p class="map"><b>In Touchdown:</b> the instrument plant (an educational model, not a medical device). A silent bug that drives the tool forward was contained in 20 of 20 runs: the monitor tripped the depth limit and the plant retracted the tool, in a median of 0.67 s of simulated time.</p></div></article>
     <article><h3>Factory and warehouse robots</h3><div>
       <p>A vision or planning process leaks memory until it dies. The supervisor restarts it and the rest of the cell keeps running.</p>
@@ -810,7 +810,7 @@ function interp(d,t){
 function plain(m){
   if(m.startsWith('CHAOS')){const f=m.replace(/^CHAOS: /,'').replace(/^inject /,'');const x=FA.find(q=>f.startsWith(q[0]));return [/second fault/.test(f)?'Second fault: the backup in command is killed':'Fault injected: '+(x?x[1].toLowerCase():f),'c-bad',1]}
   if(m.startsWith('MONITOR')&&/switched to backup/.test(m))return [/heartbeat/.test(m)?'Monitor: primary went silent. Backup takes over':'Monitor: bad command rejected. Backup takes over','c-warn',2];
-  if(m.startsWith('MONITOR')&&/safe action/.test(m)){const hold=/HOLD/.test(m);return ['Monitor: '+(/force/.test(m)?'force':'depth')+' limit crossed. Plant '+(hold?'holds':'retracts')+' the tool','c-warn',2]}
+  if(m.startsWith('MONITOR')&&/safe action/.test(m)){return ['Monitor: '+(/force/.test(m)?'force':'depth')+' limit crossed. Plant '+'retracts'+' the tool','c-warn',2]}
   if(m.startsWith('SUPERVISOR'))return ['Supervisor: failed process restarted','c-ok',3];
   if(m.startsWith('SIM'))return ['Plant rejected a corrupted command (CRC check)','c-warn',2];
   if(/nothing restarts/.test(m))return ['A controller died. Nothing restarts it','c-bad',1];
@@ -913,7 +913,7 @@ function update(o,clock){
   o.tele.tip.textContent=st[1].toFixed(1)+' mm';o.tele.f.textContent=st[4].toFixed(2)+' N';
   o.tele.pen.textContent=Math.max(0,st[5]).toFixed(1)+' mm';o.tele.v.textContent=st[3].toFixed(1)+' mm/s';
   const lost=res==='DAMAGE'&&tt>=end,safeNow=st[7]>=2,bk=st[9]===1;
-  o.ctl.textContent=lost?'tissue damaged':safeNow?(st[7]===3?'safe action: retract':'safe action: hold'):bk?(o.key==='qnx'?'backup in command':'backup'):'primary in command';
+  o.ctl.textContent=lost?'tissue damaged':safeNow?'safe action: retract':bk?(o.key==='qnx'?'backup in command':'backup'):'primary in command';
   o.ctl.className='ctl'+(lost?' lost':(safeNow||bk)?' bk':'');
   const evs=d.events||[],shown=evs.filter(e=>e[0]<=clock),key=shown.length+(lost?100:0);
   if(key!==o.lastEv){

@@ -527,6 +527,7 @@ static void send_text(FILE *f, int code, const char *type, const char *body) {
 static void serve(int port, const char *html_path) {
     signal(SIGPIPE, SIG_IGN);
     int ls = socket(AF_INET, SOCK_STREAM, 0);
+    if (ls < 0) { perror("socket"); exit(1); }
     int one = 1; setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     struct sockaddr_in a; memset(&a, 0, sizeof a);
     a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_ANY); a.sin_port = htons(port);
