@@ -1,6 +1,6 @@
 # Touchdown
 
-**A fault-injection and recovery testbed for safety-critical control on QNX 8.0.** A simulated vertical-landing rocket booster is flown by a flight computer that is deliberately attacked with killed processes, crashes, hangs, memory leaks, CPU hogs, silent logic bugs and corrupted messages, and then *measured*: over **730 trials on QNX 8.0 in QEMU**, we find out which design layer saves the flight, how fast, and what it cannot do. The same supervisory architecture is then run against a **second, very different simulated plant** (a single-axis instrument inserted into compliant tissue, **450 more QNX trials**), where the plant itself defines what the safe response is.
+**A fault-injection and recovery testbed for safety-critical control on QNX 8.0.** A simulated vertical-landing rocket booster is flown by a flight computer that is deliberately attacked with killed processes, crashes, hangs, memory leaks, CPU hogs, silent logic bugs and corrupted messages, and then *measured*: over **730 trials on QNX 8.0 in QEMU**, we find out which design layer saves the flight, how fast, and what it cannot do. The same supervisory architecture is then run against a **second, very different simulated plant** (a single-axis instrument inserted into compliant tissue, **450 more QNX trials**; 160 further trials fail the backup as well), where the plant itself defines what the safe response is.
 
 > **Educational simulation. Not flight software, not certified, not for any real vehicle.** All timings are virtual-clock timings from QEMU emulation, not hardware latency.
 
@@ -62,13 +62,13 @@ Instrument results, QNX 8.0 in QEMU, 10 trials per cell, identical scenarios (45
 | naive | 0 | 0 | 0 | 20 |
 | + real-time priorities | 0 | 0 | 0 | 20 |
 | + supervisor restart | 10 (kill only) | 10 | 0 | 20 |
-| + independent backup and monitor (no restart) | 60 | 40 | 10 (3 completed, 7 safe stop) | 20 |
+| + independent backup and monitor (no restart) | 60 | 40 | 10 (1 completed, 9 safe stop; re-run after the monitor change, first run 3 and 7) | 20 |
 | **full architecture** | **60** | **40** | **10 (all completed)** | **20** |
 
 What the instrument data supports:
 - As on the booster, real-time priorities alone saved no faulted flight (0 of 60).
 - A silent bug (the primary drives forward at full speed) was never completed by the full architecture, but it did no harm in 20 of 20 flights (with and without degraded sensors): the monitor tripped the depth or force envelope and the plant's RETRACT finished (median about 0.67 s from injection to the safe action, virtual time).
-- A double fault left the backup-plus-monitor architecture without a supervisor with no tissue damage in 10 of 10 flights (3 completed, 7 safe stops), where the same architecture on the booster landed 0 of 20. The reason is a plant-level difference, stated plainly: the instrument plant keeps the monitor's envelope armed after the backup takes over (`PLANT_MONITOR_ALWAYS`), and a safe state exists. The full architecture completed all 10.
+- A double fault left the backup-plus-monitor architecture without a supervisor with no tissue damage in 10 of 10 flights (1 completed, 9 safe stops in the re-run after the monitor change; 3 and 7 in the first run), where the same architecture on the booster landed 0 of 20. The reason is a plant-level difference, stated plainly: the instrument plant keeps the monitor's envelope armed after the backup takes over (`PLANT_MONITOR_ALWAYS`), and a safe state exists. The full architecture completed all 10.
 - Median recovery (virtual time): kill 11 ms (supervisor restart), hang and corrupt bus 56 to 58 ms (monitor failover).
 
 Limits specific to this plant: it is an **educational simulation, not a medical device, not clinical software, and makes no certification claim**. Stiffness, damping, force and depth limits and sensor noise are **illustrative values chosen for the simulation, not measured tissue data**. RETRACT uses the true tip and surface positions, a simulation shortcut. Each cell has 10 trials. The controllers were tuned on a scenario family; a host check on two other scenario seeds (`test/inst_host.c`) also completed 300 of 300 for each controller, but this is still a simulation.
@@ -77,6 +77,7 @@ Limits specific to this plant: it is an **educational simulation, not a medical 
 
 - **Codelab (tutorial):** [`docs/codelab.md`](docs/codelab.md). Build the control loop step by step on QNX 8.0 in QEMU.
 - **Ablation results:** [`docs/ablation-results.md`](docs/ablation-results.md) and the raw rows in `results/qnx/results.csv` (booster); [`docs/ablation-results-instrument.md`](docs/ablation-results-instrument.md) and `results/qnx-instrument/results.csv` (instrument).
+- **Compound faults (the backup fails too):** [`docs/backup-faults.md`](docs/backup-faults.md).
 - **Design note for the plant interface:** [`docs/design-plant-interface.md`](docs/design-plant-interface.md).
 - **Timing and trace evidence:** [`docs/timing-results.md`](docs/timing-results.md), [`docs/trace-kill-recovery.md`](docs/trace-kill-recovery.md).
 - **Run it:** "Build and run" below. Tested with QNX SDP 8.0, target x86_64, QEMU 11.1.0.
@@ -113,9 +114,9 @@ Planned: restricted process privileges (`procmgr_ability`).
 
 - `sim`: the plant and the **message server**. It owns the planar booster model (altitude, drift, tilt, gimbal, throttle limits, fuel), runs it at 1 kHz from a timer pulse, and is the only writer of vehicle state and commands.
 - `primary` / `backup`: 100 Hz landing controllers (clients of the sim) with **different designs**. The primary tracks a braking-speed curve; the backup is energy-based (stop-height ignition, feed-forward on the required deceleration, time-to-go lateral guidance) and shares no code with the primary.
-- `monitor`: **independent vehicle-state supervision.** It polls the sim by message for the primary's heartbeat age (>50 ms = failure), command sanity, and a **safety envelope** judged from the filtered vehicle state only (for the booster: climbing, excessive tilt, or needing more deceleration than is safely available). It never compares the two controllers' commands. When it trips, `plant_safe_action()` says what to do: switch to the backup and kill the faulty primary, or apply the plant's own safe command (RETRACT on the instrument).
+- `monitor`: **independent vehicle-state supervision.** It polls the sim by message for the heartbeat age (>50 ms = failure) and command sanity of whichever controller is in command, and a **safety envelope** judged from the filtered vehicle state only (for the booster: climbing, excessive tilt, or needing more deceleration than is safely available). It never compares the two controllers' commands. When it trips, `plant_safe_action()` says what to do: switch to the backup and kill the faulty primary, or apply the plant's own safe command (RETRACT on the instrument). If the backup in command fails, it kills the backup so the supervisor restarts it or, with no supervisor, asks the plant for its safe action (the booster has none).
 - `supervisor`: restarts any dead controller or monitor.
-- `chaos`: injects `kill`, `segv`, `hang`, `leak`, `hog`, `bug`, `corrupt` and `double` at a chosen time. `bug` is a silent logic bug defined by the plant: the primary keeps running and heartbeating but sends a harmful command (booster: zero thrust; instrument: full-speed forward).
+- `chaos`: injects `kill`, `segv`, `hang`, `leak`, `hog`, `bug`, `corrupt` and `double` at a chosen time. The compound faults `dhang`, `dnan` and `dbug` hang the primary and, 3 s later, make the backup in command hang, send non-finite commands, or send harmful finite commands. `bug` is a silent logic bug defined by the plant: the primary keeps running and heartbeating but sends a harmful command (booster: zero thrust; instrument: full-speed forward).
 - `touchdown serve`: small HTTP server that runs a mission on request and returns the recorded flight as JSON for the dashboard.
 - `touchdown bench`: repeat trials with random starts and fault times, reporting landings and recovery latency.
 - `plant.h`: the plant interface. `plant_booster.h` wraps the original `booster.h` / `noise.h` / `estimator.h` unchanged; `instrument.h` is the second plant. `touchdown_inst.c` builds the same program against the instrument. `booster.h` is also compiled and tested on a normal PC (`test/`).
@@ -154,7 +155,7 @@ Tested with: **QNX Software Development Platform 8.0** on Windows, target `x86_6
    - `sh /tmp/trace.sh`: kernel trace of a kill and recovery (then `trace_get.bat`, `trace_print.bat`, `tools/trace_summary.py`).
 
 Command-line runs without the dashboard: `/tmp/touchdown qnx kill 8`, `/tmp/touchdown naive kill 8` (mode, fault, injection time in simulated seconds); `/tmp/touchdown bench qnx hang 10`.
-Faults: `none kill segv hang leak hog bug corrupt double`.
+Faults: `none kill segv hang leak hog bug corrupt double dhang dnan dbug`. Compound-fault batch: `sh /tmp/backup_faults.sh` (then `get_results_bf.bat`).
 
 Re-record the dashboard flights inside QNX (so the page replays QNX telemetry): in the VM run `/tmp/touchdown serve 8080 /tmp/index.html`, then on Windows `python tools\make_recordings.py --url http://localhost:8080 --source qnx`; for the instrument scene run `/tmp/touchdown_inst serve 8080 /tmp/index.html` and `python tools\make_recordings.py --url http://localhost:8080 --source qnx --plant instrument`. Each command rewrites `web/index.html` in place.
 
@@ -185,13 +186,30 @@ What the data supports:
 - The CRC checks cost about 34 us of the roughly 82 us sensor-to-command loop in this setup, and the estimator about 0.3 us of compute per tick (virtual time).
 
 What it does not show, and limits:
-- For single faults the supervisor restart did not improve landing outcomes once the backup was present; its value shows only in the double-fault test. We did not test faults that hit the restarted process again, simultaneous faults, or more than two faults.
+- For single faults the supervisor restart did not improve landing outcomes once the backup was present; its value shows only in the double-fault test. A second fault in the backup in command is tested in the compound-fault section below. We did not test simultaneous faults or more than two faults.
 - Differences of one or two flights (for example 10/10 against 9/10 or 8/10) are inside the 95% intervals at 10 trials per cell. We do not claim the estimator improves landing rate. Its measured benefit is lower estimation error on the host test (`test/est_error.c`), not a landing-rate difference.
 - In the no-fault, degraded-sensor cell the primary-only architectures landed 10 of 10 while the architectures with the monitor and backup landed 9 of 10 (8 of 10 without the estimator). We checked the raw rows: it is not a monitor false alarm (no failover happened in any of those flights). The crashed flight, trial 7, touched down at 4.01 m/s against the 4.0 m/s soft-landing limit; the primary-only architectures landed the same scenario at 3.12 m/s. The primary's mean touchdown speed is already about 3.1-3.4 m/s, so the margin to the limit is thin and 3x noise pushes an occasional flight over it. The noise draws also differ between architectures with and without the monitor (the monitor's sensor reads consume random numbers from the same generator), so this scenario did not see identical noise in every architecture. We treat it as a thin-landing-margin limit of the primary controller under heavy noise, not as an architecture defect.
 - Times are QEMU virtual-clock times (one emulated nanosecond per instruction), not hardware latency. Single machine. Sensor noise values are illustrative.
-- **The monitor supervises the primary only.** Its heartbeat and command-validity checks run while the primary is in command. After the backup takes over, the booster monitor stops watching, and the instrument monitor keeps only its state-envelope checks. A backup that hangs or sends a non-finite command after takeover is therefore not caught by those two checks. The double-fault test kills the backup in command, which the supervisor restarts; it does not cover a hung or invalid backup.
+- **A silent harmful command from the backup is not survivable on the booster.** The monitor supervises the heartbeat and command validity of whichever controller is in command, but the booster monitor keeps its state envelope disarmed after takeover and the booster has no safe state, so the `dbug` compound fault crashed all 20 booster flights. A third channel would be needed. Tested backup faults are killed, hung, non-finite and harmful, 10 trials per cell.
 - **HOLD is not demonstrated.** The instrument plant implements a HOLD command (`plant_safe_cmd`), but `plant_safe_action` never selects it: an envelope violation requests RETRACT, and a lost heartbeat or non-finite command requests the backup. The safe stops in the results are RETRACT.
 - Shared memory (`shared_t` in `src/touchdown.c`) carries telemetry, the injected fault code and the process-id handshake; the control path is message passing. Its fields are `volatile` and are not protected by locks or atomics, so a telemetry snapshot read while the sim is updating it can mix two ticks.
+
+## When the recovery mechanism itself fails (compound faults)
+
+The first version of the monitor stopped checking the controller once the backup had taken over, so a second fault in the backup was tested only as a kill. The monitor now supervises **whichever controller is in command** (heartbeat age over 50 ms, non-finite command). If the backup in command fails, the monitor kills it and the supervisor restarts it; with no supervisor, the plant decides (`plant_backup_failed_action`: the instrument retracts, the booster has no safe state). Four compound faults were run on QNX 8.0 in QEMU (`scripts/backup_faults.sh`): the primary hangs, the monitor fails over, and 3 s later the backup in command is killed (`double`), hangs (`dhang`), sends non-finite commands (`dnan`) or sends harmful but finite commands (`dbug`). 10 trials per cell, clean sensors, the same paired scenarios as the ablation (160 trials in `results/qnx-backup-faults/`; per-cell tables in [`docs/backup-faults.md`](docs/backup-faults.md)).
+
+| Second fault, 3 s after the primary hangs | Booster: backup + monitor, no supervisor | Booster: full | Instrument: backup + monitor, no supervisor | Instrument: full |
+|---|---|---|---|---|
+| backup killed (`double`) | 0 of 10 landed | 10 of 10 landed | 10 no harm (1 completed, 9 safe stops) | 10 of 10 completed |
+| backup hangs (`dhang`) | 0 of 10 | 10 of 10 | 10 no harm (1 completed, 9 safe stops) | 10 of 10 completed |
+| backup sends non-finite commands (`dnan`) | 0 of 10 | 10 of 10 | 10 no harm (1 completed, 9 safe stops) | 10 of 10 completed |
+| backup sends harmful finite commands (`dbug`) | 0 of 10 | **0 of 10** | 10 no harm (1 completed, 9 safe stops) | 10 no harm (1 completed, 9 safe stops) |
+
+- Median time from the second fault to the first recovery action (virtual time): supervisor restart 6 to 8 ms after a kill, 52 ms for a hang (the 50 ms heartbeat limit), 12 ms for non-finite commands (the next monitor poll). Without a supervisor the instrument retracts after the same detection times.
+- On the instrument, one trial per cell (fault at 7.41 s) finished before the second fault could fire, so those cells show 9 of 10 trials that received it (the `2nd fault fired` column). In those 9 the full architecture completed 9 of 9 for `double`, `dhang` and `dnan`, and the no-supervisor architecture ended in 9 safe stops.
+- **What it cannot do:** a silent harmful command from the backup (`dbug`) crashed all 20 booster flights, in both architectures (touchdown 66 to 157 m/s). The booster has no safe state and its monitor does not keep the state envelope armed after takeover, so with two controllers and no vote there is nothing left to fall back on. A third channel would be needed. On the instrument the envelope is armed after takeover and the retract finished with no tissue damage, but the median detection time was about 0.46 s and the peak force reached 3.48 N, above the monitor's 3.4 N limit and below the 5.0 N damage limit.
+- After the change, 240 trials of the published cells with the monitor (`rt_backup` and `qnx`; none, kill, hang, bug, corrupt, double; clean sensors) were re-run on both plants and compared with the committed CSVs (`tools/compare_runs.py`): outcomes and restart counts are identical except the instrument `rt_backup` double-fault cell, where 2 of 10 trials changed from COMPLETED to SAFE_STOP (the monitor now sees the dead backup and retracts instead of letting a stale command run on). That cell is now 1 completed and 9 safe stops, no harm in 10 of 10; the original CSV rows are unchanged, and the re-run is in `results/qnx-backup-faults/`.
+- Limits: 10 trials per cell; only these four backup faults; no third fault, no fault in the monitor itself.
 
 ## Resource manager: the hardware as device files
 
@@ -225,7 +243,7 @@ src/        touchdown.c (main program, written against plant.h), touchdown_inst.
             flight1.c, jitter.c, tcp_hello.c (earlier experiments)
 web/        index.html (dashboard)
 scripts/    matrix.sh, trials.sh, experiment.sh, trace.sh (run inside the VM), step1.sh (flight1 test)
-results/    qnx/results.csv (booster ablation, 730 trials), qnx-instrument/results.csv (instrument ablation, 450 trials); QNX only
+results/    qnx/results.csv (booster ablation, 730 trials), qnx-instrument/results.csv (instrument ablation, 450 trials), qnx-backup-faults/ (compound faults, 160 trials, and the regression re-runs); QNX only
 test/       host-side physics/controller tests
 tools/      trace_summary.py, analyze.py (ablation statistics)
 docs/       timing-results.md, trace-kill-recovery.md, ablation-results.md, ablation-results-instrument.md, design-plant-interface.md, codelab.md

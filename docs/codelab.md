@@ -325,11 +325,11 @@ Our 450 QNX trials (10 per cell), counting **no harm** = completed + safe stop:
 | `kill` | 0/10 | 10/10 | 10/10 |
 | `hang`, `corrupt` | 0/10 | 10/10 (10 completed) | 10/10 (10 completed) |
 | `bug` (and with degraded sensors) | 0/10 | 10/10 (all safe stops) | 10/10 (all safe stops) |
-| `double` | 0/10 | 10/10 (3 completed, 7 safe stops) | 10/10 (10 completed) |
+| `double` | 0/10 | 10/10 (1 completed, 9 safe stops; re-run after the monitor change, first run 3 and 7) | 10/10 (10 completed) |
 
 What this shows, and what it does not:
 
-- Limit to know about: the monitor checks the primary's heartbeat and command, not the backup's. A backup that hangs or misbehaves *after* takeover is caught only by the envelope on the instrument, and not by the monitor on the booster. The double-fault test kills the backup, which the supervisor restarts; it does not test a hung or invalid backup.
+- When the backup fails too: the monitor supervises whichever controller is in command, so a backup that hangs (`dhang`), sends non-finite commands (`dnan`) or is killed (`double`) is replaced by a restarted one (full architecture) or, on the instrument without a supervisor, followed by a retract. The booster, with no safe state, crashed 0 of 10 without a supervisor. A silent harmful backup (`dbug`) crashed every booster flight: see `docs/backup-faults.md`.
 - Real-time priorities alone saved **0 of 60** single-fault trials, exactly as on the booster. Timing discipline is necessary, but it is not redundancy.
 - A silent bug was never *completed*, but all 20 runs (with and without degraded sensors) did no harm: the monitor tripped the force or depth envelope and the plant's safe action finished. The median time from injection to the safe action was about 0.67 s of virtual time.
 - **The contrast to remember:** on the booster, the backup-plus-monitor version saved 0 of 20 double-fault flights; on the instrument, the same layers gave 10 of 10 no-harm. The difference is the plant: a safe state exists, and the monitor stays armed after the takeover. The architecture is the same; what the plant allows is not.
@@ -353,7 +353,7 @@ What this shows, and what it does not:
 
 ## Exercises
 
-1. Add a new fault: a controller that returns `NaN`. Which mechanism catches it first, and how fast?
+1. The `dnan` fault makes the *backup* return `NaN`. Add the same fault for the *primary* (hint: `F_NANCMD` already exists; the primary reads `S->inject`). Which mechanism catches it first, and how fast?
 2. Raise the heartbeat threshold from 50 ms to 200 ms. What happens to hang recovery and to landing success?
 3. Run the resource manager at a real-time priority and measure the read-to-write loop again.
 4. Restrict `chaos` so it cannot send signals to the monitor, using QNX process abilities (`procmgr_ability`). (We have not done this one.)

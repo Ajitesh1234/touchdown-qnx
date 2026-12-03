@@ -34,7 +34,8 @@ Tissue parameters (stiffness, damping, limits) are illustrative values chosen fo
     safety     plant_envelope(&m) -> 0 or a reason code      plant_env_text(code)
                plant_safe_action(reason, &m) -> PSA_BACKUP | PSA_HOLD | PSA_RETRACT
                plant_safe_cmd(&p, safe, &cmd)   the command that implements the safe action
-    faults     plant_cmd_bug(&c)   a plausible silent software bug    plant_cmd_finite(&c)
+               plant_backup_failed_action(reason, &m)   what to do when the backup in command fails and no supervisor can replace it
+    faults     plant_cmd_bug(&c)   a plausible silent software bug    plant_cmd_finite(&c)    plant_cmd_nan(&c)
     reporting  plant_sample  plant_outcome  plant_status  plant_result_text  plant_result_json  plant_final
     macros     PLANT_NAME  PLANT_T_MAX  PLANT_SCN_DEFAULT  PLANT_FAULT_T0  PLANT_FAULT_SPAN  PLANT_MONITOR_ALWAYS
                PLANT_CHANNELS  PLANT_SAMPLE_FMT  PLANT_CSV_SCN  PLANT_CSV_SCN_FMT  PLANT_CSV_FINAL  ...
@@ -46,8 +47,9 @@ What does NOT change between plants: roles and priorities, message format (seq f
 The monitor decides WHEN the vehicle is unsafe. The plant decides WHAT the safe response is.
 
 ## Known limits of the monitor
-- The heartbeat-age and command-validity checks cover the primary only. After the backup takes over, the booster monitor stops watching (`PLANT_MONITOR_ALWAYS` is 0) and the instrument monitor keeps only its state-envelope checks. A hung or non-finite backup is therefore not caught by those two checks.
-- Not tested: a hung, crashing or invalid backup after takeover. The double-fault test kills the backup in command, which the supervisor restarts.
+- The heartbeat-age and command-validity checks cover whichever controller is in command (the sim reports both controllers' state). If the backup in command fails: with a supervisor the monitor kills it and the supervisor restarts it; without one, `plant_backup_failed_action` decides (instrument: RETRACT; booster: none, there is no safe state).
+- The booster monitor still disarms its state envelope after takeover (`PLANT_MONITOR_ALWAYS` is 0), so a silent harmful command from the backup (`dbug`) is not caught: all 20 booster flights crashed. The instrument keeps the envelope armed: no harm in 20 of 20.
+- Tested (`docs/backup-faults.md`, 10 trials per cell): backup killed, hung, non-finite, harmful. Not tested: more than two faults, a fault in the monitor itself, faults arriving together.
 
 ## Regression rule
 The booster must give identical results before and after any change to the shared architecture (same landings for the same seeds) before the second plant's numbers are trusted. `test/sim_host.c` and `test/ctrl_compare.c` run the booster alone; `test/inst_host.c` runs the instrument controllers alone. These are model checks on a normal PC, not QNX results.

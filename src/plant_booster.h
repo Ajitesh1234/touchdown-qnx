@@ -27,7 +27,14 @@ typedef booster_t plant_t;
 
 static inline void plant_init(plant_t *p, const double s[3]) { booster_init(p, s[0], s[1], s[2]); }
 static inline void plant_measure(const plant_t *p, meas_t *m) { booster_measure(p, m); }
-static inline void plant_step(plant_t *p, const cmd_t *c, double dt) { booster_step(p, c, dt); }
+/* The actuator driver rejects non-numbers and keeps the last actuator position (the instrument plant does the same).
+ * Finite commands go through unchanged. */
+static inline void plant_step(plant_t *p, const cmd_t *c, double dt) {
+    cmd_t s = *c;
+    if (!isfinite(s.throttle)) s.throttle = p->throttle;
+    if (!isfinite(s.gimbal)) s.gimbal = p->gimbal;
+    booster_step(p, &s, dt);
+}
 
 static inline void ctrl_primary(const meas_t *m, cmd_t *c) { ctrl_step(m, c); }
 
@@ -43,6 +50,9 @@ static inline void plant_safe_cmd(plant_t *p, int safe, cmd_t *c) { (void)p; (vo
 
 static inline void plant_cmd_bug(cmd_t *c) { c->throttle = 0.0; c->gimbal = 0.0; }   /* silent bug: commands zero thrust */
 static inline int plant_cmd_finite(const cmd_t *c) { return isfinite(c->throttle) && isfinite(c->gimbal); }
+static inline void plant_cmd_nan(cmd_t *c) { c->throttle = NAN; c->gimbal = NAN; }   /* a controller emitting non-numbers */
+/* The backup in command is itself failing and there is no controller left. A falling booster has no safe state: nothing to do but restart it. */
+static inline int plant_backup_failed_action(int reason, const meas_t *m) { (void)reason; (void)m; return PSA_BACKUP; }
 
 static inline void plant_sample(const plant_t *p, float c[8]) {
     c[0] = p->x; c[1] = p->z; c[2] = p->vx; c[3] = p->vz; c[4] = p->theta; c[5] = p->throttle; c[6] = p->gimbal; c[7] = p->fuel;

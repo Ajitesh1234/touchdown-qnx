@@ -26,7 +26,7 @@ echo [2/3] Starting the VM in a new window. Waiting 100 s for it to come up...
 start "QNX VM" cmd /c vm.bat
 timeout /t 100 /nobreak >nul
 echo [3/3] Copying files in. Type the password  root  when asked.
-scp -P 2222 -o Ciphers=aes128-ctr -o MACs=hmac-sha2-256 -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL build\touchdown build\touchdown_inst web\index.html scripts\matrix.sh scripts\trials.sh scripts\experiment.sh scripts\trace.sh root@localhost:/tmp/
+scp -P 2222 -o Ciphers=aes128-ctr -o MACs=hmac-sha2-256 -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL build\touchdown build\touchdown_inst web\index.html scripts\matrix.sh scripts\trials.sh scripts\experiment.sh scripts\trace.sh scripts\backup_faults.sh scripts\regression.sh root@localhost:/tmp/
 if errorlevel 1 goto copyfail
 if not exist build\rocket_rm goto skiprm
 if not exist build\rocket_ctl goto skiprm
@@ -43,6 +43,8 @@ echo        /tmp/touchdown serve 8080 /tmp/index.html     (then open http://loca
 echo        sh /tmp/matrix.sh                             (11 fault cases)
 echo        sh /tmp/trials.sh                             (repeat trials with recovery latency)
 echo        sh /tmp/experiment.sh 10                      (ablation study, writes /tmp/results.csv)
+echo        sh /tmp/backup_faults.sh                      (compound faults: the backup in command fails too)
+echo        sh /tmp/regression.sh                         (re-run published cells after a monitor change)
 echo        /tmp/touchdown_inst qnx hang 5                (second plant: instrument insertion)
 echo        sh /tmp/rm_demo.sh                            (resource manager: /dev/rocket/imu and /dev/rocket/gimbal)
 echo        sh /tmp/trace.sh                              (kernel trace of a kill and recovery)

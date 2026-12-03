@@ -180,6 +180,9 @@ static inline void plant_safe_cmd(plant_t *p, int safe, cmd_t *c) {
 
 static inline void plant_cmd_bug(cmd_t *c) { c->vel = 1.0; }   /* silent bug: drives forward at full speed */
 static inline int plant_cmd_finite(const cmd_t *c) { return isfinite(c->vel); }
+static inline void plant_cmd_nan(cmd_t *c) { c->vel = NAN; }   /* a controller emitting non-numbers (plant_step rejects them) */
+/* The backup in command is itself failing and there is no controller left: a safe state exists, so back the tip out. */
+static inline int plant_backup_failed_action(int reason, const meas_t *m) { (void)reason; (void)m; return PSA_RETRACT; }
 
 #define PLANT_NAME        "instrument"
 #define PLANT_T_MAX       40.0
