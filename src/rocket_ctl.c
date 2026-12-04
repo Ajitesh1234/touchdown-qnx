@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <time.h>
+#include <math.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #ifdef __QNX__
@@ -22,20 +23,30 @@
 
 static int64_t now_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec; }
 
+static uint32_t last_imu_seq;
+
+/* Beyond the CRC: the sequence must advance, the timestamp must be fresh, and a valid sample must hold finite numbers. */
 static int read_imu(int fd, imu_packet_t *p) {
     ssize_t n = read(fd, p, sizeof *p);
     if (n != (ssize_t)sizeof *p) return -1;
     if (p->crc != imu_crc(p)) return -2;           /* corrupted in transit */
+    if (p->seq <= last_imu_seq) return -3;         /* repeated or out-of-order sample */
+    int64_t age = now_ns() - p->ts_ns;
+    if (age > 100000000LL || age < -50000000LL) return -4;   /* stale or future timestamp */
+    if (p->valid && !(isfinite(p->z) && isfinite(p->vz) && isfinite(p->x) && isfinite(p->vx) && isfinite(p->theta) && isfinite(p->omega))) return -5;
+    last_imu_seq = p->seq;
     return 0;
 }
 
-static int write_cmd(int fd, uint32_t seq, const cmd_t *c, int corrupt) {
+/* Seal and write one command packet. ts_off_ns shifts the timestamp (negative = in the past) to test stale-timestamp rejection. */
+static int write_pkt(int fd, uint32_t seq, double throttle, double gimbal, int64_t ts_off_ns, int corrupt) {
     gimbal_packet_t g; memset(&g, 0, sizeof g);
-    g.seq = seq; g.ts_ns = now_ns(); g.throttle = c->throttle; g.gimbal = c->gimbal;
+    g.seq = seq; g.ts_ns = now_ns() + ts_off_ns; g.throttle = throttle; g.gimbal = gimbal;
     g.crc = gimbal_crc(&g);
     if (corrupt) ((unsigned char *)&g)[offsetof(gimbal_packet_t, throttle) + 7] ^= 0x40;   /* bit flip after sealing */
     return write(fd, &g, sizeof g) == (ssize_t)sizeof g ? 0 : -1;
 }
+static int write_cmd(int fd, uint32_t seq, const cmd_t *c, int corrupt) { return write_pkt(fd, seq, c->throttle, c->gimbal, 0, corrupt); }
 
 static int get_state(int fd, rocket_state_t *s) {
 #ifdef __QNX__
@@ -65,11 +76,45 @@ static int selftest(int imu, int gim) {
     r = write(gim, txt, strlen(txt)) == (ssize_t)strlen(txt) ? 0 : -1;
     printf("write text command : %s\n", r == 0 ? "accepted" : "REJECTED (unexpected)");
     fails += r != 0;
+    /* values that pass the CRC but must still be refused (each is correctly sealed; seq 3 is reused because rejects do not consume it) */
+    struct { const char *name; double th, gi; int64_t off; } bad[] = {
+        { "write NaN throttle  ", NAN, 0.0, 0 },       { "write NaN gimbal    ", 0.0, NAN, 0 },
+        { "write inf throttle  ", INFINITY, 0.0, 0 },  { "write throttle 1.5  ", 1.5, 0.0, 0 },
+        { "write throttle -0.2 ", -0.2, 0.0, 0 },      { "write gimbal 0.3    ", 0.5, 0.3, 0 },
+        { "write stale ts 1 s  ", 0.5, 0.0, -1000000000LL },
+        { "write future ts 1 s ", 0.5, 0.0, 1000000000LL },
+    };
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        r = write_pkt(gim, 3, bad[i].th, bad[i].gi, bad[i].off, 0);
+        printf("%s: %s\n", bad[i].name, r != 0 ? "rejected, as it should be" : "ACCEPTED (unexpected)");
+        fails += r == 0;
+    }
+    const char *bad_txt[] = { "nan 0", "0.5 inf", "2.0 0.0", "0.5 0.0 junk", "0.5", "abc def", "0.5 0.9" };
+    for (unsigned i = 0; i < sizeof bad_txt / sizeof bad_txt[0]; i++) {
+        r = write(gim, bad_txt[i], strlen(bad_txt[i])) == (ssize_t)strlen(bad_txt[i]) ? 0 : -1;
+        printf("text \"%-12s\": %s\n", bad_txt[i], r != 0 ? "rejected, as it should be" : "ACCEPTED (unexpected)");
+        fails += r == 0;
+    }
+    r = write_pkt(gim, 3, 0.5, 0.01, 0, 0);
+    printf("write good seq 3   : %s (the rejects above did not consume it)\n", r == 0 ? "accepted" : "REJECTED (unexpected)");
+    fails += r != 0;
+#ifdef __QNX__
+    {   rocket_reset_t bad_rs[] = { { NAN, 1500.0, -80.0 }, { 120.0, -5.0, -80.0 }, { 120.0, 1500.0, 50.0 }, { 1e9, 1500.0, -80.0 }, { 120.0, INFINITY, -80.0 } };
+        for (unsigned i = 0; i < sizeof bad_rs / sizeof bad_rs[0]; i++) {
+            r = devctl(gim, DCMD_ROCKET_RESET, &bad_rs[i], sizeof bad_rs[i], NULL);
+            printf("devctl bad reset %u : %s\n", i, r != 0 ? "rejected, as it should be" : "ACCEPTED (unexpected)");
+            fails += r == 0;
+        }
+    }
+#endif
     rocket_state_t s;
     if (get_state(imu, &s) == 0)
-        printf("devctl state       : imu_reads=%llu gimbal_writes=%llu crc_rejects=%llu stale_rejects=%llu\n",
+        { printf("devctl state       : imu_reads=%llu gimbal_writes=%llu crc_rejects=%llu stale_rejects=%llu range_rejects=%llu\n",
                (unsigned long long)s.imu_reads, (unsigned long long)s.gimbal_writes,
-               (unsigned long long)s.crc_rejects, (unsigned long long)s.stale_rejects);
+               (unsigned long long)s.crc_rejects, (unsigned long long)s.stale_rejects, (unsigned long long)s.range_rejects);
+        int fin = isfinite(s.throttle) && isfinite(s.gimbal) && isfinite(s.z) && isfinite(s.vz);
+        printf("plant state finite : %s\n", fin ? "yes, nothing leaked into the physics" : "NO (unexpected)");
+        fails += !fin; }
     else { printf("devctl state       : FAILED (%s)\n", strerror(errno)); fails++; }
     printf("SELFTEST %s\n", fails ? "FAILED" : "PASSED");
     return fails != 0;

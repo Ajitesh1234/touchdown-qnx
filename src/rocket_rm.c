@@ -12,6 +12,8 @@
 #include <errno.h>
 #include <stdint.h>
 #include <time.h>
+#include <math.h>
+#include <ctype.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/iofunc.h>
@@ -54,6 +56,32 @@ static void fill_state(rocket_state_t *o) {
     *o = st;
 }
 
+
+/* ---- command and reset validation. A CRC proves the bytes arrived intact, not that the numbers are sane:
+ * a correctly sealed NaN passes the CRC, and b_clamp(NaN) returns NaN, which would poison the physics. ---- */
+#define CMD_MAX_AGE_NS    100000000LL   /* a command stamped more than 100 ms ago is stale */
+#define CMD_MAX_AHEAD_NS   50000000LL   /* ... and one stamped more than 50 ms in the future is bogus */
+#define RESET_X_MAX     1000.0
+#define RESET_Z_MIN       10.0
+#define RESET_Z_MAX     5000.0
+#define RESET_VZ_MIN    -300.0
+
+static int cmd_values_ok(double th, double gi) {
+    return isfinite(th) && isfinite(gi) && th >= 0.0 && th <= 1.0 && gi >= -B_GIMBAL_MAX && gi <= B_GIMBAL_MAX;
+}
+static int reset_ok(const rocket_reset_t *r) {
+    return isfinite(r->x0) && isfinite(r->z0) && isfinite(r->vz0) &&
+           fabs(r->x0) <= RESET_X_MAX && r->z0 >= RESET_Z_MIN && r->z0 <= RESET_Z_MAX && r->vz0 >= RESET_VZ_MIN && r->vz0 <= 0.0;
+}
+/* strict text parse: exactly two numbers, optional surrounding whitespace, nothing else ("0.6 0.02\n" yes; "0.6 0.02 x" no) */
+static int parse_text_cmd(const char *buf, double *th, double *gi) {
+    char *e; const char *s = buf;
+    errno = 0; *th = strtod(s, &e);  if (e == s || errno) return -1;
+    s = e; errno = 0; *gi = strtod(s, &e);  if (e == s || errno) return -1;
+    while (isspace((unsigned char)*e)) e++;
+    return *e == 0 ? 0 : -1;
+}
+
 /* ---- /dev/rocket/imu ---- */
 static int imu_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb) {
     static imu_packet_t pkt;
@@ -90,12 +118,16 @@ static int gimbal_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *oc
         gimbal_packet_t p; memcpy(&p, buf, sizeof p);
         if (p.crc != gimbal_crc(&p)) { st.crc_rejects++; return EBADMSG; }
         if (p.seq <= last_gimbal_seq) { st.stale_rejects++; return EBADMSG; }
+        int64_t age = now_ns() - p.ts_ns;
+        if (age > CMD_MAX_AGE_NS || age < -CMD_MAX_AHEAD_NS) { st.stale_rejects++; return EBADMSG; }   /* stale or future timestamp */
+        if (!cmd_values_ok(p.throttle, p.gimbal)) { st.range_rejects++; return EINVAL; }              /* NaN, inf or out of range */
         last_gimbal_seq = p.seq;
         cmd.throttle = p.throttle; cmd.gimbal = p.gimbal;
     } else {                                                    /* text, for the shell: "0.6 0.02" */
         buf[nbytes] = 0;
         double th, gi;
-        if (sscanf(buf, "%lf %lf", &th, &gi) != 2) return EINVAL;
+        if (parse_text_cmd(buf, &th, &gi) != 0) return EINVAL;
+        if (!cmd_values_ok(th, gi)) { st.range_rejects++; return EINVAL; }
         cmd.throttle = th; cmd.gimbal = gi;
     }
     st.gimbal_writes++;
@@ -117,6 +149,7 @@ static int rocket_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *
         return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + sizeof(rocket_state_t));
     case DCMD_ROCKET_RESET: {
         rocket_reset_t r; memcpy(&r, data, sizeof r);
+        if (!reset_ok(&r)) return EINVAL;
         plant_reset(r.x0, r.z0, r.vz0);
         memset(&msg->o, 0, sizeof msg->o);
         return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o));

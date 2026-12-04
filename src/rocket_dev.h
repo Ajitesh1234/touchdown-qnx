@@ -18,7 +18,7 @@ typedef struct { uint32_t seq, crc; int64_t ts_ns; int32_t valid, pad; double z,
 typedef struct { uint32_t seq, crc; int64_t ts_ns; double throttle, gimbal; } gimbal_packet_t;
 
 typedef struct {                       /* devctl(DCMD_ROCKET_GET_STATE): device counters plus ground truth for logging */
-    uint64_t imu_reads, gimbal_writes, crc_rejects, stale_rejects, dropouts;
+    uint64_t imu_reads, gimbal_writes, crc_rejects, stale_rejects, range_rejects, dropouts;
     int32_t landed, pad;               /* 0 flying, 1 landed, 2 crashed */
     double t, z, x, vz, vx, theta, fuel, throttle, gimbal;
 } rocket_state_t;
