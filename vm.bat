@@ -6,7 +6,7 @@ rem        vm.bat paced      EXPERIMENTAL, not used: the guest lags behind real 
 rem                          and host timer noise returns when the guest is idle
 rem To quit QEMU: press Ctrl+A, release, then press X.
 rem The raw disk file is booted directly: QEMU rewrites the small .vmdk descriptor on every boot and, after about 20 boots,
-rem corrupts it (the VM then fails to mount its filesystems). Quit the guest with "poweroff" before closing the window.
+rem corrupts it (the VM then fails to mount its filesystems). At the guest # prompt run "sync" before quitting QEMU (there is no poweroff command on this image).
 rem Port forwarding: localhost:2222 -> VM port 22 (SSH)
 rem                  localhost:8080 -> VM port 8080 (telemetry web server)
 set VMDIR=D:\qnximg

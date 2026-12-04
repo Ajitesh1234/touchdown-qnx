@@ -18,7 +18,7 @@ Why this pattern matters beyond rockets: any robot or vehicle whose controller c
 |---|---|---|
 | Predictable timing under load | Strict priority scheduling (`SCHED_FIFO`) | Max loop jitter 1.5-4 us with CPU hogs running, against 15,000 us for the same loop at default priority (`docs/timing-results.md`) |
 | A failed part must not take others down | Process isolation; roles are separate processes | Killed controller replaced 11 ms later; kernel trace in `docs/trace-kill-recovery.md` |
-| Safe, race-free communication | Native message passing with priority control (`_NTO_CHF_FIXED_PRIORITY`) | Control path is `MsgSend`/`MsgReceive`/`MsgReply`; we caught a silent priority-inheritance trap |
+| Safe communication between the control roles | Native message passing with priority control (`_NTO_CHF_FIXED_PRIORITY`) | The control path is `MsgSend`/`MsgReceive`/`MsgReply` (telemetry and fault flags use shared memory, see Limits); we caught a silent priority-inheritance trap |
 | Hardware behind a standard interface | A resource manager serving `/dev/rocket/imu` and `/dev/rocket/gimbal` | A full landing flown with plain `read`/`write`/`devctl` |
 
 An honest finding: **real-time scheduling alone rescued no faulted flight** (0 of 70). QNX gives the foundation; the redundancy architecture built on top is what saves the vehicle.
@@ -143,13 +143,13 @@ Tested with: **QNX Software Development Platform 8.0** on Windows, target `x86_6
 
 1. Open a QNX shell: `qnxshell.bat` (edit the paths at its top if your install differs).
 2. Build, boot the VM and copy files: `prepare.bat` (runs `build.bat touchdown -lm -lsocket` and `build.bat touchdown_inst -lm -lsocket`, boots `vm.bat`, copies `build\touchdown`, `build\touchdown_inst`, `web\index.html` and the test scripts with scp; password `root` on the dev image). scp does not keep the execute bit, so in the VM run `chmod +x /tmp/touchdown /tmp/touchdown_inst /tmp/rocket_rm /tmp/rocket_ctl` once.
-3. Quit that VM with Ctrl+A then X (never by closing the window), then boot with the virtual clock: `vm.bat icount`
+3. At the VM `#` prompt run `sync`, then quit that VM with Ctrl+A then X (never by closing the window), then boot with the virtual clock: `vm.bat icount`
 4. In the VM, run one of:
    - `/tmp/touchdown serve 8080 /tmp/index.html` then open `http://localhost:8080`, choose a fault, press **Run A/B**.
    - `sh /tmp/matrix.sh`: 11 fault cases, compact report.
    - `sh /tmp/trials.sh`: repeat trials with recovery latency.
    - `sh /tmp/experiment.sh 10`: the ablation study (writes `/tmp/results.csv`; `get_results.bat` copies it out, then `python tools\analyze.py results\qnx\results.csv docs\ablation-results.md`).
-     The default `CONDS` in `scripts/experiment.sh` holds the nine single-fault conditions. The published booster study has eleven: add the two double-fault conditions with `CONDS="none:1:0.01 none:3:0.10 kill:1:0.01 hang:1:0.01 bug:1:0.01 corrupt:1:0.01 kill:3:0.10 hang:3:0.10 bug:3:0.10 double:1:0.01 double:3:0.10"`. In `results/qnx/results.csv` the `rt_sup` double-fault cells were run twice (750 rows, 730 unique trial keys); `tools/analyze.py` keeps the first row of each key and states the repeat in the data note at the top of `docs/ablation-results.md`. The repeated rows have the same outcomes; only timing fields and touchdown speed differ.
+     The default `CONDS` in `scripts/experiment.sh` holds the nine single-fault conditions. The published booster study has eleven: add the two double-fault conditions with `CONDS="none:1:0.01 none:3:0.10 kill:1:0.01 hang:1:0.01 bug:1:0.01 corrupt:1:0.01 kill:3:0.10 hang:3:0.10 bug:3:0.10 double:1:0.01 double:3:0.10"`. In `results/qnx/results.csv` the `rt_sup` double-fault cells were run twice (750 rows, 730 unique trial keys); `tools/analyze.py` keeps the first row of each key and states the repeat in the data note at the top of `docs/ablation-results.md`. The repeated rows have the same outcomes; only timing fields and touchdown speed differ. Both copies of every repeated key are kept in `results/qnx/repeated-trial-rows.csv`; `results/qnx/results.csv` itself is unchanged.
    - `/tmp/touchdown_inst qnx hang 5`: one flight of the second plant. The instrument ablation: `BIN=/tmp/touchdown_inst OUT=/tmp/results_inst.csv CONDS="none:1:0.01 none:3:0.10 kill:1:0.01 hang:1:0.01 bug:1:0.01 corrupt:1:0.01 double:1:0.01 bug:3:0.10 hang:3:0.10" sh /tmp/experiment.sh 10 naive rt rt_sup rt_backup qnx`, then `get_results_inst.bat` and `python tools\analyze.py results\qnx-instrument\results.csv docs\ablation-results-instrument.md`.
    - `sh /tmp/rm_demo.sh`: the resource manager demo (`prepare.bat` builds `rocket_rm` and `rocket_ctl` too).
    - `sh /tmp/trace.sh`: kernel trace of a kill and recovery (then `trace_get.bat`, `trace_print.bat`, `tools/trace_summary.py`).
