@@ -215,15 +215,23 @@ The first version of the monitor stopped checking the controller once the backup
 
 `rocket_rm` is a QNX resource manager that serves two device nodes. A read of `/dev/rocket/imu` returns one sensor packet (noisy, may drop out, with sequence number, timestamp and CRC-32). A write to `/dev/rocket/gimbal` takes a CRC-sealed command packet, or plain text such as `0.6 0.01` from the shell. `devctl` returns counters and ground truth, and resets the descent. The plant advances lazily to the current time on every request, so the manager needs no thread or timer. `rocket_ctl` is an ordinary client that uses only `open`, `read`, `write` and `devctl`.
 
-Run on QNX 8.0 in QEMU (`sh /tmp/rm_demo.sh`):
+**Input validation.** A CRC proves the bytes arrived intact, not that the numbers make sense: a correctly sealed NaN passes the CRC, and `b_clamp(NaN)` returns NaN, which would poison the physics. So `gimbal_write()` also rejects non-finite values, throttle outside [0,1], gimbal outside the plant limit, and a timestamp more than 100 ms old or 50 ms in the future. The text form must be exactly two finite in-range numbers with nothing after them. `DCMD_ROCKET_RESET` rejects non-finite or out-of-range start conditions. A rejected packet does not consume its sequence number. `rocket_ctl` applies the matching checks to every sensor read (sequence, timestamp, finite values). The `selftest` sends 8 sealed-bad packets, 7 bad text commands and 5 bad resets, then checks that the plant state is still finite.
+
+Run on QNX 8.0 in QEMU (`sh /tmp/rm_demo.sh`, VM booted with `vm.bat icount`):
 ```
 c-w--w--w-  1 root root 0, 1 gimbal          (write-only node)
 cr--r--r--  1 root root 0, 1 imu             (read-only node)
 write good packet  : accepted
 write corrupt pkt  : rejected, as it should be (errno 77 Bad message)
 write stale seq    : rejected, as it should be
+write NaN throttle : rejected, as it should be       (CRC-sealed; also NaN gimbal, inf, 1.5, -0.2, 0.3 rad, stale and future timestamps)
+text "nan 0" / "0.5 inf" / "2.0 0.0" / "0.5 0.0 junk" / "0.5" / "abc def" / "0.5 0.9": all rejected
+write good seq 3   : accepted (the rejects above did not consume it)
+devctl bad reset 0..4 : all rejected
+devctl state       : imu_reads=1 gimbal_writes=3 crc_rejects=1 stale_rejects=3 range_rejects=10
+plant state finite : yes, nothing leaked into the physics
 SELFTEST PASSED
-RESULT LANDED via /dev/rocket/*  t=22.38 vz=-2.98 vx=-1.85 x=8.5  imu_reads=2251 gimbal_writes=2251 crc_rejects=0 dropouts_seen=21 bad_reads=0 worst_loop_us=81
+RESULT LANDED via /dev/rocket/*  t=22.38 vz=-2.98 vx=-1.85 x=8.5  imu_reads=2251 gimbal_writes=2251 crc_rejects=0 dropouts_seen=21 bad_reads=0 worst_loop_us=72
 ```
 Limits: this is a separate demonstration; the fault-injection experiments above still use the message-passing path between `sim` and the controllers. The resource manager ran at the default priority (10) in this demo. Timings are virtual-clock times in QEMU.
 
