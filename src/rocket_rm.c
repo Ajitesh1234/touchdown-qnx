@@ -118,8 +118,8 @@ static int gimbal_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *oc
         gimbal_packet_t p; memcpy(&p, buf, sizeof p);
         if (p.crc != gimbal_crc(&p)) { st.crc_rejects++; return EBADMSG; }
         if (p.seq <= last_gimbal_seq) { st.stale_rejects++; return EBADMSG; }
-        int64_t age = now_ns() - p.ts_ns;
-        if (age > CMD_MAX_AGE_NS || age < -CMD_MAX_AHEAD_NS) { st.stale_rejects++; return EBADMSG; }   /* stale or future timestamp */
+        int64_t tnow = now_ns();                                /* compare against bounds; never subtract an untrusted int64 (INT64_MIN would overflow) */
+        if (p.ts_ns < tnow - CMD_MAX_AGE_NS || p.ts_ns > tnow + CMD_MAX_AHEAD_NS) { st.stale_rejects++; return EBADMSG; }   /* stale or future timestamp */
         if (!cmd_values_ok(p.throttle, p.gimbal)) { st.range_rejects++; return EINVAL; }              /* NaN, inf or out of range */
         last_gimbal_seq = p.seq;
         cmd.throttle = p.throttle; cmd.gimbal = p.gimbal;
