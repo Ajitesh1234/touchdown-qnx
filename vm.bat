@@ -5,8 +5,10 @@ rem        vm.bat icount     deterministic virtual clock; runs FAST when idle
 rem        vm.bat paced      EXPERIMENTAL, not used: the guest lags behind real time
 rem                          and host timer noise returns when the guest is idle
 rem To quit QEMU: press Ctrl+A, release, then press X.
-rem The raw disk file is booted directly: QEMU rewrites the small .vmdk descriptor on every boot and, after about 20 boots,
-rem corrupts it (the VM then fails to mount its filesystems). At the guest # prompt run "sync" before quitting QEMU (there is no poweroff command on this image).
+rem Disk: output/disk-qemu is the raw (flat) disk image and is booted directly with format=raw. output/disk-qemu.vmdk is only a small
+rem text descriptor that points at it. In our setup QEMU rewrote that descriptor on every boot and added a line each time; after about 20 boots
+rem it was truncated and the guest could no longer mount its filesystems. Booting the raw file avoids touching the descriptor at all.
+rem Before quitting, run "sync" at the guest # prompt (it flushes the filesystem; Ctrl+A X stops QEMU without a clean shutdown).
 rem Port forwarding: localhost:2222 -> VM port 22 (SSH)
 rem                  localhost:8080 -> VM port 8080 (telemetry web server)
 set VMDIR=D:\qnximg

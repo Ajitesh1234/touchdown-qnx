@@ -35,7 +35,7 @@ scp -P 2222 -o Ciphers=aes128-ctr -o MACs=hmac-sha2-256 -o StrictHostKeyChecking
 :skiprm
 echo.
 echo DONE. Now:
-echo   1. Click the VM window, press Ctrl+A then X to quit it.
+echo   1. In the VM window at the # prompt run:  sync   then press Ctrl+A, release, then X to quit it.
 echo   2. In a window opened by qnxshell.bat run:  vm.bat icount
 echo   3. At the # prompt first run:  chmod +x /tmp/touchdown /tmp/touchdown_inst /tmp/rocket_rm /tmp/rocket_ctl
 echo      then run ONE of:
