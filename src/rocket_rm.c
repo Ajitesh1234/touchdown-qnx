@@ -4,6 +4,9 @@
  *     devctl(DCMD_ROCKET_GET_STATE / DCMD_ROCKET_RESET) on either node: counters and ground truth / start a new descent
  * The plant is advanced lazily: every request first steps the physics forward to the current monotonic time at
  * 1 kHz, so no thread or timer is needed. Clients use only open/read/write/devctl, exactly as they would for a real driver.
+ * Hardening: runs at a fixed real-time priority (SCHED_FIFO) so CPU hogs at ordinary priority cannot delay a device read, and after it
+ * has attached its path names it permanently gives up every procmgr ability (procmgr_ability + PROCMGR_AOP_LOCK): a bug or a hostile
+ * packet can no longer be turned into new privileged operations (spawning, mapping device memory, setting clocks, ...).
  * Build:  build.bat rocket_rm -lm     Educational simulation only. Not flight software. */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -18,6 +21,10 @@
 #include <sys/stat.h>
 #include <sys/iofunc.h>
 #include <sys/dispatch.h>
+#include <sys/procmgr.h>
+#include <sys/neutrino.h>
+#include <sched.h>
+#include <pthread.h>
 #include "rocket_dev.h"
 #include "noise.h"
 
@@ -80,6 +87,29 @@ static int parse_text_cmd(const char *buf, double *th, double *gi) {
     s = e; errno = 0; *gi = strtod(s, &e);  if (e == s || errno) return -1;
     while (isspace((unsigned char)*e)) e++;
     return *e == 0 ? 0 : -1;
+}
+
+/* ---- real-time priority and privilege lock-down ---- */
+#define RM_PRIO 40      /* above ordinary processes (10), below the touchdown sim and monitor (60, 56) */
+
+static void rm_set_priority(void) {
+    struct sched_param sp; memset(&sp, 0, sizeof sp);
+    sp.sched_priority = RM_PRIO;
+    int rc = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+    if (rc != 0) printf("rocket_rm: WARNING could not set SCHED_FIFO %d (%s), staying at default priority\n", RM_PRIO, strerror(rc));
+    else printf("rocket_rm: SCHED_FIFO priority %d\n", RM_PRIO);
+}
+
+/* After the path names are attached the process needs no privileged operation at all: it only receives messages and replies.
+ * Deny every ability that is not listed (PROCMGR_AID_EOL) and lock the setting so it cannot be re-enabled. */
+static void rm_drop_privileges(void) {
+#if defined(PROCMGR_ADN_ROOT) && defined(PROCMGR_AID_EOL) && defined(PROCMGR_AOP_LOCK)
+    int rc = procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_EOL);
+    if (rc != EOK) printf("rocket_rm: WARNING procmgr_ability failed (%s), running with full privileges\n", strerror(rc));
+    else printf("rocket_rm: privileges dropped (procmgr_ability, all abilities denied and locked)\n");
+#else
+    printf("rocket_rm: WARNING procmgr_ability not available in this SDK, running with full privileges\n");
+#endif
 }
 
 /* ---- /dev/rocket/imu ---- */
@@ -159,8 +189,24 @@ static int rocket_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *
     }
 }
 
+/* By default a resource manager thread that receives a message adopts the SENDER's priority, so setting SCHED_FIFO 40 on the process
+ * alone has no effect (pidin showed priority 10, the shell's). A channel created with _NTO_CHF_FIXED_PRIORITY keeps the receiver's own
+ * priority, the same flag src/ipc.h uses for the plant's channel. The flags below are the ones the resmgr library needs on a channel. */
+static dispatch_t *rm_dispatch_create(void) {
+    unsigned fl = _NTO_CHF_FIXED_PRIORITY | _NTO_CHF_UNBLOCK | _NTO_CHF_COID_DISCONNECT;
+#ifdef _NTO_CHF_DISCONNECT
+    fl |= _NTO_CHF_DISCONNECT;
+#endif
+    int chid = ChannelCreate(fl);
+    dispatch_t *d = chid >= 0 ? dispatch_create_channel(chid, DISPATCH_FLAG_NOLOCK) : NULL;
+    if (d) { printf("rocket_rm: fixed-priority channel\n"); return d; }
+    printf("rocket_rm: WARNING fixed-priority channel failed (%s), using the default channel (priority follows the client)\n", strerror(errno));
+    return dispatch_create();
+}
+
 int main(void) {
-    dispatch_t *dpp = dispatch_create();
+    rm_set_priority();
+    dispatch_t *dpp = rm_dispatch_create();
     if (!dpp) { perror("dispatch_create"); return 1; }
     resmgr_attr_t attr;
     memset(&attr, 0, sizeof attr);
@@ -182,10 +228,11 @@ int main(void) {
         perror("resmgr_attach");
         return 1;
     }
-    printf("rocket_rm: serving %s and %s\n", ROCKET_IMU_PATH, ROCKET_GIMBAL_PATH);
-    fflush(stdout);
     dispatch_context_t *ctp = dispatch_context_alloc(dpp);
     if (!ctp) { perror("dispatch_context_alloc"); return 1; }
+    printf("rocket_rm: serving %s and %s\n", ROCKET_IMU_PATH, ROCKET_GIMBAL_PATH);
+    rm_drop_privileges();
+    fflush(stdout);
     for (;;) {
         ctp = dispatch_block(ctp);
         if (!ctp) { perror("dispatch_block"); return 1; }

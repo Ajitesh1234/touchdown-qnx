@@ -39,9 +39,9 @@ Same code, same fault, same moment (a `kill` of the flight controller 8 s into t
 
 | | Full architecture | Naive |
 |---|---|---|
-| Outcome | Soft landing, 3.0 m/s | Crash, 38.4 m/s |
+| Outcome | Soft landing, about 3 m/s | Crash, 45.2 m/s in the latest run (the crash speed varies from run to run; the naive flight never lands) |
 | Recovery | Supervisor restarted the controller about 11 ms after the kill | Nothing restarts it |
-| Sim-loop jitter (max) | 3.5 us, 0 misses | 4,637 us, 12 misses |
+| Sim-loop jitter (max) | 3.5 us, 0 misses | about 4,600 us, 12 to 24 missed deadlines |
 
 ## One architecture, two simulated plants
 
@@ -96,8 +96,8 @@ Limits specific to this plant: it is an **educational simulation, not a medical 
 | **`tracelogger` / `traceprinter`** kernel tracing | `scripts/trace.sh`, `tools/trace_summary.py`, `docs/trace-kill-recovery.md` | The kernel's own record of a kill and recovery (kill to dead thread 0.55 ms, replacement process started 11 ms after the kill, priorities confirmed). |
 | **Resource manager**: `dispatch_create`, `resmgr_attach`, `iofunc_*`, `devctl` | `src/rocket_rm.c`, `src/rocket_dev.h`, `src/rocket_ctl.c`, `scripts/rm_demo.sh` | The simulated hardware appears as `/dev/rocket/imu` (read-only) and `/dev/rocket/gimbal` (write-only), so a client talks to it with plain `open`/`read`/`write`/`devctl`, like a real driver. A full landing was flown through these device files (see below). |
 | `pidin`, `slog2info` | development | Verifying actual priorities and system state. |
-
-Planned: restricted process privileges (`procmgr_ability`).
+| `procmgr_ability` with `PROCMGR_AOP_LOCK` | `src/rocket_rm.c` `rm_drop_privileges` | After attaching its paths, the resource manager denies and locks every process ability (verified: `rocket_rm: privileges dropped`; selftest and landing unchanged). |
+| Fixed-priority resource-manager channel (`ChannelCreate(_NTO_CHF_FIXED_PRIORITY ...)` + `dispatch_create_channel`) | `src/rocket_rm.c` `rm_dispatch_create` | The resource manager runs at `SCHED_FIFO` 40 and keeps it while serving a client. With the default `dispatch_create()` channel `pidin` showed priority 10 (the client's); with this channel it shows 40f. |
 
 ## Architecture
 
@@ -192,7 +192,7 @@ What it does not show, and limits:
 - Times are QEMU virtual-clock times (one emulated nanosecond per instruction), not hardware latency. Single machine. Sensor noise values are illustrative.
 - **A silent harmful command from the backup is not survivable on the booster.** The monitor supervises the heartbeat and command validity of whichever controller is in command, but the booster monitor keeps its state envelope disarmed after takeover and the booster has no safe state, so the `dbug` compound fault crashed all 20 booster flights. A third channel would be needed. Tested backup faults are killed, hung, non-finite and harmful, 10 trials per cell.
 - **HOLD is not demonstrated.** The instrument plant implements a HOLD command (`plant_safe_cmd`), but `plant_safe_action` never selects it: an envelope violation requests RETRACT, and a lost heartbeat or non-finite command requests the backup. The safe stops in the results are RETRACT.
-- Shared memory (`shared_t` in `src/touchdown.c`) carries telemetry, the injected fault code and the process-id handshake; the control path is message passing. Its fields are `volatile` and are not protected by locks or atomics, so a telemetry snapshot read while the sim is updating it can mix two ticks.
+- Shared memory (`shared_t` in `src/touchdown.c`) carries telemetry, the injected fault code and the process-id handshake; the control path is message passing. The cross-process flags, handshakes and counters (landed, active, safe, the two fault slots, process ids, restart count, reject and dropout counters) are accessed with atomic builtins, and a fault slot is taken and cleared in one atomic exchange. The remaining fields (telemetry copy of the plant, worst-case timing maxima, event text) are plain `volatile` data with a single writer and no locks, so a telemetry snapshot read while the sim is updating it can mix two ticks. We do not claim the whole program is race-free.
 
 ## When the recovery mechanism itself fails (compound faults)
 
@@ -231,9 +231,9 @@ devctl bad reset 0..4 : all rejected
 devctl state       : imu_reads=1 gimbal_writes=3 crc_rejects=1 stale_rejects=5 range_rejects=10
 plant state finite : yes, nothing leaked into the physics
 SELFTEST PASSED
-RESULT LANDED via /dev/rocket/*  t=22.38 vz=-2.98 vx=-1.85 x=8.5  imu_reads=2251 gimbal_writes=2251 crc_rejects=0 dropouts_seen=21 bad_reads=0 worst_loop_us=72
+RESULT LANDED via /dev/rocket/*  t=22.38 vz=-2.98 vx=-1.85 x=8.5  imu_reads=2251 gimbal_writes=2251 crc_rejects=0 dropouts_seen=21 bad_reads=0 worst_loop_us=79
 ```
-Limits: this is a separate demonstration; the fault-injection experiments above still use the message-passing path between `sim` and the controllers. The resource manager ran at the default priority (10) in this demo. Timings are virtual-clock times in QEMU.
+Limits: this is a separate demonstration; the fault-injection experiments above still use the message-passing path between `sim` and the controllers. The resource manager runs at `SCHED_FIFO` priority 40 on a fixed-priority channel and drops all process abilities after attaching (the demo prints `SCHED_FIFO priority 40`, `fixed-priority channel`, `privileges dropped`; `pidin` shows `40f`). It was not benchmarked against the old default-priority version under CPU load. Timings are virtual-clock times in QEMU.
 
 ## Sensor realism, estimator and packet integrity
 

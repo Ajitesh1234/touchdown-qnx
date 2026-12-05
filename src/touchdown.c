@@ -105,6 +105,13 @@ typedef struct {
 
 static shared_t *S;
 
+/* Cross-process flags, handshakes and counters are accessed with explicit C11-style atomic builtins (sequentially consistent), so the
+ * compiler and CPU may not reorder or tear them. Everything else in shared_t (telemetry doubles, worst-case maxima, the plant copy,
+ * the event text) is still plain `volatile` data with a single writer; see README "Limits". */
+#define SH_LD(x)     __atomic_load_n(&(x), __ATOMIC_SEQ_CST)
+#define SH_ST(x, v)  __atomic_store_n(&(x), (v), __ATOMIC_SEQ_CST)
+#define SH_ADD(x, v) __atomic_fetch_add(&(x), (v), __ATOMIC_SEQ_CST)
+
 static int64_t now_ns(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
@@ -163,8 +170,8 @@ static void role_sim(void) {
     long age[2] = { 0, 0 };                       /* ms (sim time) since each controller last sent a command */
     int chid = ipc_server_open(S->f_rt ? 60 : -1);
     if (chid < 0) { perror("ipc_server_open"); return; }
-    S->sim_pid = getpid();
-    S->sim_chid = chid;
+    SH_ST(S->sim_pid, getpid());
+    SH_ST(S->sim_chid, chid);
     union { req_t r; char pad[256]; } in;
     int64_t prev = 0;
     uint64_t last_seq[4] = { 0, 0, 0, 0 };
@@ -188,7 +195,7 @@ static void role_sim(void) {
             if (safe) { plant_safe_cmd(&b, safe, &sc); cu = &sc; }   /* the plant's own safe response overrides the controllers */
             plant_step(&b, cu, 0.001);
             age[0]++; age[1]++;
-            S->plant = b; S->active = active; S->safe = safe;     /* telemetry copy */
+            S->plant = b; SH_ST(S->active, active); SH_ST(S->safe, safe);     /* telemetry copy */
             S->ticks++;
             if (S->ticks % 50 == 0) record_sample(&b, safe ? 2 : active);
             { double us = (ipc_now_ns() - tk0) / 1000.0; if (S->ticks > 200 && us > S->sim_tick_us) S->sim_tick_us = us; }
@@ -199,14 +206,14 @@ static void role_sim(void) {
         int src = in.r.src >= 0 && in.r.src < 4 ? in.r.src : 3;
         int good = !S->f_crc || (in.r.crc == req_crc(&in.r) && in.r.seq > last_seq[src]);   /* integrity + freshness check */
         if (good) last_seq[src] = in.r.seq;
-        else { if (S->crc_rejects++ == 0) event("SIM: bad CRC / stale sequence on %s packet, dropped", in.r.src == 0 ? "primary" : in.r.src == 1 ? "backup" : "monitor"); }
+        else { if (SH_ADD(S->crc_rejects, 1) == 0) event("SIM: bad CRC / stale sequence on %s packet, dropped", in.r.src == 0 ? "primary" : in.r.src == 1 ? "backup" : "monitor"); }
         if (good && in.r.type == M_SET && in.r.idx >= 0 && in.r.idx < 2) { cmd[in.r.idx] = in.r.cmd; age[in.r.idx] = 0; }
         if (good && in.r.type == M_MON && in.r.action == A_SWITCH && !active) { active = 1; S->backup_age_ms = (int)age[1]; }
         if (good && in.r.type == M_MON && (in.r.action == A_HOLD || in.r.action == A_RETRACT) && !safe)
             safe = in.r.action == A_HOLD ? PSA_HOLD : PSA_RETRACT;
         plant_t tb = b; meas_t truth; plant_measure(&tb, &truth);
         rep.valid = sensor_read(&sensor, &truth, 0.01, &rep.m);   /* noisy, may drop out */
-        if (!rep.valid) { rep.m = last_good; S->sensor_dropouts++; } else last_good = rep.m;
+        if (!rep.valid) { rep.m = last_good; SH_ADD(S->sensor_dropouts, 1); } else last_good = rep.m;
         rep.active = active; rep.safe = safe; rep.landed = b.landed;
         rep.age0_ms = (int)age[0];
         rep.cmd0_ok = plant_cmd_finite(&cmd[0]);
@@ -216,9 +223,9 @@ static void role_sim(void) {
         rep.crc = rep_crc(&rep);
         ipc_server_reply(token, &rep, sizeof rep);
     }
-    S->plant = b; S->active = active; S->safe = safe;
+    S->plant = b; SH_ST(S->active, active); SH_ST(S->safe, safe);
     record_sample(&b, safe ? 2 : active);
-    S->landed = b.landed;
+    SH_ST(S->landed, b.landed);
 }
 
 static int client_call(int slot, uint64_t *seq, int type, int idx, int action, const cmd_t *c, rep_t *rep) {
@@ -228,8 +235,8 @@ static int client_call(int slot, uint64_t *seq, int type, int idx, int action, c
     rq.crc = req_crc(&rq);
     if (g_corrupt_tx && type == M_SET) ((unsigned char *)&rq.cmd)[7] ^= 0x40;   /* bit flip in transit, after the CRC was sealed (top exponent bit: throttle becomes huge, then clamps to full) */
     int r = ipc_client_call(&rq, sizeof rq, rep, sizeof *rep);
-    if (r >= 0 && S->f_crc && (rep->crc != rep_crc(rep) || rep->seq != rq.seq)) { rep->valid = 0; S->rx_bad[slot < 3 ? slot : 2]++; }   /* corrupt or stale reply */
-    else if (r >= 0 && !rep->valid) S->rx_bad[slot < 3 ? slot : 2]++;
+    if (r >= 0 && S->f_crc && (rep->crc != rep_crc(rep) || rep->seq != rq.seq)) { rep->valid = 0; SH_ADD(S->rx_bad[slot < 3 ? slot : 2], 1); }   /* corrupt or stale reply */
+    else if (r >= 0 && !rep->valid) SH_ADD(S->rx_bad[slot < 3 ? slot : 2], 1);
     return r;
 }
 
@@ -241,9 +248,9 @@ static int get_state(est_t *e, const rep_t *rep, int *raw_have, meas_t *out) {
 }
 
 static int client_connect(int slot) {
-    for (int i = 0; i < 2000 && !S->sim_chid; i++) usleep(1000);   /* wait for the sim to publish its channel */
-    if (!S->sim_chid) return -1;
-    return ipc_client_open(slot, S->sim_pid, S->sim_chid);
+    for (int i = 0; i < 2000 && !SH_LD(S->sim_chid); i++) usleep(1000);   /* wait for the sim to publish its channel */
+    if (!SH_LD(S->sim_chid)) return -1;
+    return ipc_client_open(slot, SH_LD(S->sim_pid), SH_LD(S->sim_chid));
 }
 
 static void role_ctrl(int idx) {
@@ -264,8 +271,7 @@ static void role_ctrl(int idx) {
         sleep_until(next);
         {
             volatile int *slot = idx == 0 ? &S->inject : &S->inject2;   /* the primary and the backup each have their own fault slot */
-            int f = *slot;
-            if (f) *slot = 0;
+            int f = __atomic_exchange_n(slot, 0, __ATOMIC_SEQ_CST);     /* take the fault and clear the slot in one atomic step */
             if (f == F_SEGV) { *(volatile int *)0 = 1; }
             if (f == F_HANG) { for (;;) { } }
             if (f == F_LEAK) leaking = 1;
@@ -307,7 +313,7 @@ static void role_monitor(void) {
     int raw_have = 0;
     int64_t next = ipc_now_ns();
     int64_t hold_off_until = 0;      /* after the backup process is replaced (by the supervisor, or by this monitor), give the new one time to start sending before judging it */
-    pid_t seen_backup_pid = S->pid[R_BACKUP];
+    pid_t seen_backup_pid = SH_LD(S->pid[R_BACKUP]);
     int stuck_logged = 0;
     for (;;) {
         next += 10000000;
@@ -316,8 +322,8 @@ static void role_monitor(void) {
         if (client_call(2, &seq, M_MON, 0, A_NONE, NULL, &rep) < 0 || rep.landed) break;
         if (!get_state(&est, &rep, &raw_have, &em)) continue;   /* envelope judged on filtered data */
         if (rep.safe) continue;                                 /* a safe action is already in force */
-        if (S->pid[R_BACKUP] != seen_backup_pid) {              /* the supervisor replaced the backup: its first command is still on the way */
-            seen_backup_pid = S->pid[R_BACKUP];
+        if (SH_LD(S->pid[R_BACKUP]) != seen_backup_pid) {              /* the supervisor replaced the backup: its first command is still on the way */
+            seen_backup_pid = SH_LD(S->pid[R_BACKUP]);
             hold_off_until = ipc_now_ns() + 150000000LL;
         }
         /* Supervise whichever controller is in command: its heartbeat age and command validity. The state envelope is judged
@@ -338,7 +344,7 @@ static void role_monitor(void) {
             if (S->f_sup) {                                     /* a supervisor exists: replace the backup with a fresh one */
                 hold_off_until = ipc_now_ns() + 300000000LL;
                 event("MONITOR: %s -> killing the backup, the supervisor restarts it", why);
-                kill(S->pid[R_BACKUP], SIGKILL);
+                kill(SH_LD(S->pid[R_BACKUP]), SIGKILL);
                 continue;
             }
             int act = plant_backup_failed_action(reason, &em);  /* no supervisor: the plant decides whether a safe state exists */
@@ -355,7 +361,7 @@ static void role_monitor(void) {
             if (rep.active) continue;                           /* backup already in command */
             client_call(2, &seq, M_MON, 0, A_SWITCH, NULL, &rep);
             event("MONITOR: %s -> switched to backup, killing primary", why);
-            kill(S->pid[R_PRIMARY], SIGKILL);   /* a runaway RT task must be stopped, not just ignored */
+            kill(SH_LD(S->pid[R_PRIMARY]), SIGKILL);   /* a runaway RT task must be stopped, not just ignored */
         } else {
             client_call(2, &seq, M_MON, 0, act == PSA_HOLD ? A_HOLD : A_RETRACT, NULL, &rep);
             event("MONITOR: %s -> safe action %s", why, act == PSA_HOLD ? "HOLD" : "RETRACT");
@@ -365,30 +371,30 @@ static void role_monitor(void) {
 
 static void role_chaos(int fault, double at) {
     if (S->f_rt) set_sched(SCHED_RR, 10);   /* faults run at ordinary priority */
-    while (!S->landed && S->plant.t < at) usleep(10000);
-    if (S->landed) return;
+    while (!SH_LD(S->landed) && S->plant.t < at) usleep(10000);
+    if (SH_LD(S->landed)) return;
     event("CHAOS: inject %s", fault_name[fault]);
-    if (fault == F_KILL) kill(S->pid[R_PRIMARY], SIGKILL);
+    if (fault == F_KILL) kill(SH_LD(S->pid[R_PRIMARY]), SIGKILL);
     else if (fault == F_DOUBLE) {           /* primary hangs now (monitor fails over); 3 s later the controller then in command is killed */
-        S->inject = F_HANG;
-        while (!S->landed && S->plant.t < at + 3.0) usleep(10000);
-        if (S->landed) return;
-        int victim = S->active ? R_BACKUP : R_PRIMARY;
+        SH_ST(S->inject, F_HANG);
+        while (!SH_LD(S->landed) && S->plant.t < at + 3.0) usleep(10000);
+        if (SH_LD(S->landed)) return;
+        int victim = SH_LD(S->active) ? R_BACKUP : R_PRIMARY;
         event("CHAOS: second fault, %s killed", role_name[victim]);
-        if (S->pid[victim] > 0) kill(S->pid[victim], SIGKILL);
+        if (SH_LD(S->pid[victim]) > 0) kill(SH_LD(S->pid[victim]), SIGKILL);
     }
     else if (fault == F_DHANG || fault == F_DNAN || fault == F_DBUG) {   /* the recovery mechanism itself fails: the backup in command goes bad 3 s later */
-        S->inject = F_HANG;
-        while (!S->landed && S->plant.t < at + 3.0) usleep(10000);
-        if (S->landed) return;
+        SH_ST(S->inject, F_HANG);
+        while (!SH_LD(S->landed) && S->plant.t < at + 3.0) usleep(10000);
+        if (SH_LD(S->landed)) return;
         int f2 = fault == F_DHANG ? F_HANG : fault == F_DNAN ? F_NANCMD : F_BUG;
         const char *what = fault == F_DHANG ? "hangs" : fault == F_DNAN ? "sends non-finite commands" : "starts sending harmful commands";
-        event("CHAOS: second fault, %s %s", S->active ? "backup" : "primary", what);
-        if (S->active) S->inject2 = f2; else S->inject = f2;
+        event("CHAOS: second fault, %s %s", SH_LD(S->active) ? "backup" : "primary", what);
+        if (SH_LD(S->active)) SH_ST(S->inject2, f2); else SH_ST(S->inject, f2);
     }
     else if (fault == F_HOG) {
         for (int i = 0; i < 4; i++) if (fork() == 0) { for (;;) { } }
-    } else S->inject = fault;
+    } else SH_ST(S->inject, fault);
 }
 
 static pid_t spawn_role(int role, int fault, double at) {
@@ -403,7 +409,7 @@ static pid_t spawn_role(int role, int fault, double at) {
         }
         _exit(0);
     }
-    S->pid[role] = p;
+    SH_ST(S->pid[role], p);
     return p;
 }
 
@@ -433,20 +439,20 @@ static void run_mission(int mode, int fault, double at) {
 
     int64_t t0 = now_ns();
     uint64_t printed = 0;
-    while (!S->landed && now_ns() - t0 < 60000000000LL) {
+    while (!SH_LD(S->landed) && now_ns() - t0 < 60000000000LL) {
         usleep(10000);
         int st; pid_t p;
         while ((p = waitpid(-1, &st, WNOHANG)) > 0) {
             int r;
-            for (r = 0; r < R_COUNT; r++) if (S->pid[r] == p) break;
-            if (r == R_COUNT || r == R_CHAOS || r == R_SIM || S->landed) continue;
+            for (r = 0; r < R_COUNT; r++) if (SH_LD(S->pid[r]) == p) break;
+            if (r == R_COUNT || r == R_CHAOS || r == R_SIM || SH_LD(S->landed)) continue;
             char how[32];
             if (WIFSIGNALED(st)) snprintf(how, sizeof how, "signal %d", WTERMSIG(st));
             else snprintf(how, sizeof how, "exit %d", WEXITSTATUS(st));
             if (qnx) {
-                S->inject = 0; S->inject2 = 0;
+                SH_ST(S->inject, 0); SH_ST(S->inject2, 0);
                 spawn_role(r, 0, 0);
-                S->restarts++;
+                SH_ADD(S->restarts, 1);
                 event("SUPERVISOR: %s died (%s), restarted", role_name[r], how);
             } else {
                 event("%s died (%s), nothing restarts it", role_name[r], how);
@@ -456,18 +462,18 @@ static void run_mission(int mode, int fault, double at) {
             printed = S->ticks / 500;
             char st[160]; plant_status(&S->plant, st, sizeof st);
             printf("t=%6.1f %s ctl=%s\n", S->plant.t, st,
-                   S->safe ? "SAFE" : S->active ? "BACKUP" : "primary");
+                   SH_LD(S->safe) ? "SAFE" : SH_LD(S->active) ? "BACKUP" : "primary");
         }
     }
     usleep(100000);
-    int outcome = S->landed;
+    int outcome = SH_LD(S->landed);
     char rtxt[128]; plant_result_text(&S->plant, rtxt, sizeof rtxt);
     if (!quiet) printf("RESULT %s mode=%s fault=%s t=%.2f %s ctl=%s restarts=%d sim_max_jitter_us=%.1f sim_misses=%llu wcet_us=%.1f/%.1f loop_us=%.1f/%.1f sim_tick_us=%.1f crc_rejects=%llu dropouts=%llu backup_age_ms=%d\n",
            plant_outcome(outcome),
            mode_name[mode], fault_name[fault], S->plant.t, rtxt,
-           S->safe ? "safe" : S->active ? "backup" : "primary", S->restarts, S->sim_max_jit_us,
+           SH_LD(S->safe) ? "safe" : SH_LD(S->active) ? "backup" : "primary", SH_LD(S->restarts), S->sim_max_jit_us,
            (unsigned long long)S->sim_misses, S->wcet_us[0], S->wcet_us[1], S->loop_us[0], S->loop_us[1], S->sim_tick_us,
-           (unsigned long long)S->crc_rejects, (unsigned long long)S->sensor_dropouts, S->backup_age_ms);
+           (unsigned long long)SH_LD(S->crc_rejects), (unsigned long long)SH_LD(S->sensor_dropouts), S->backup_age_ms);
     unsigned n = S->ev_n < NEVENTS ? S->ev_n : NEVENTS;
     if (!quiet) for (unsigned i = 0; i < n; i++) printf("  event t=%6.2f  %s\n", S->ev[i].t, S->ev[i].msg);
     fflush(stdout);
@@ -523,21 +529,21 @@ static void bench(int mode, int fault, int trials, int csv_header) {
         run_mission_forked(mode, fault, at);
         double r = recovery_ms();
         double r2 = recovery2_ms();
-        if (S->landed == 1) landed++; else if (S->landed == 2) crashed++; else other++;
+        if (SH_LD(S->landed) == 1) landed++; else if (SH_LD(S->landed) == 2) crashed++; else other++;
         if (r >= 0 && nrec < 1024) rec[nrec++] = r;
         if (S->sim_max_jit_us > worst_jit) worst_jit = S->sim_max_jit_us;
         double w = S->wcet_us[0] > S->wcet_us[1] ? S->wcet_us[0] : S->wcet_us[1];
         double lp = S->loop_us[0] > S->loop_us[1] ? S->loop_us[0] : S->loop_us[1];
         if (w > worst_wcet) worst_wcet = w;
         if (lp > worst_loop) worst_loop = lp;
-        const char *res = plant_outcome(S->landed);
+        const char *res = plant_outcome(SH_LD(S->landed));
         printf("TRIAL %d mode=%s fault=%s at=%.2f start=(" PLANT_START_FMT ") %s " PLANT_CSV_FINAL "=%.2f restarts=%d recovery_ms=%.0f max_jitter_us=%.1f misses=%llu\n",
                i + 1, mode_name[mode], fault_name[fault], at, g_scn[0], g_scn[1], g_scn[2], res, plant_final(&S->plant),
-               S->restarts, r, S->sim_max_jit_us, (unsigned long long)S->sim_misses);
+               SH_LD(S->restarts), r, S->sim_max_jit_us, (unsigned long long)S->sim_misses);
         printf("CSV,%s,%s,%.2f,%.3f,%d,%.2f," PLANT_CSV_SCN_FMT ",%s,%.2f,%d,%.0f,%.1f,%llu,%.2f,%.2f,%llu,%llu,%d,%.0f\n",
                mode_name[mode], fault_name[fault], g_noise_scale, g_dropout_p, i + 1, at, g_scn[0], g_scn[1], g_scn[2], res,
-               plant_final(&S->plant), S->restarts, r, S->sim_max_jit_us, (unsigned long long)S->sim_misses, w, lp,
-               (unsigned long long)S->crc_rejects, (unsigned long long)S->sensor_dropouts, g_second_fault, r2);
+               plant_final(&S->plant), SH_LD(S->restarts), r, S->sim_max_jit_us, (unsigned long long)S->sim_misses, w, lp,
+               (unsigned long long)SH_LD(S->crc_rejects), (unsigned long long)SH_LD(S->sensor_dropouts), g_second_fault, r2);
         fflush(stdout);
     }
     printf("SUMMARY mode=%s fault=%s noise=%.1f dropout=%.2f trials=%d landed=%d crashed=%d other=%d", mode_name[mode],
@@ -554,7 +560,7 @@ static void json_str(FILE *f, const char *s) {
 }
 
 static void send_run_json(FILE *f) {
-    const char *res = plant_outcome(S->landed);
+    const char *res = plant_outcome(SH_LD(S->landed));
     char rj[160]; plant_result_json(&S->plant, rj, sizeof rj);
     fprintf(f, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\n"
                "Cache-Control: no-store\r\nConnection: close\r\n\r\n");
@@ -563,9 +569,9 @@ static void send_run_json(FILE *f) {
                "\"restarts\":%d,\"ctl\":\"%s\",\"jit_max_us\":%.1f,\"jit_miss\":%llu,\"ticks\":%llu,"
                "\"wcet_us\":[%.1f,%.1f],\"loop_us\":[%.1f,%.1f],\"tick_us\":%.1f,\"crc_rejects\":%llu,\"dropouts\":%llu,\"backup_age_ms\":%d,\"samples\":[",
             mode_name[S->mode], fault_name[S->fault], S->at, res, S->plant.t, rj,
-            S->restarts, S->safe ? "safe" : S->active ? "backup" : "primary", S->sim_max_jit_us,
+            SH_LD(S->restarts), SH_LD(S->safe) ? "safe" : SH_LD(S->active) ? "backup" : "primary", S->sim_max_jit_us,
             (unsigned long long)S->sim_misses, (unsigned long long)S->ticks, S->wcet_us[0], S->wcet_us[1], S->loop_us[0], S->loop_us[1],
-            S->sim_tick_us, (unsigned long long)S->crc_rejects, (unsigned long long)S->sensor_dropouts, S->backup_age_ms);
+            S->sim_tick_us, (unsigned long long)SH_LD(S->crc_rejects), (unsigned long long)SH_LD(S->sensor_dropouts), S->backup_age_ms);
     for (int i = 0; i < S->nsamp; i++) {
         sample_t *p = &S->samp[i];
         fprintf(f, i ? "," PLANT_SAMPLE_FMT : PLANT_SAMPLE_FMT,

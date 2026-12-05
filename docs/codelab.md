@@ -117,10 +117,10 @@ Run it (VM booted with `vm.bat icount`; the program was copied in by `prepare.ba
 RESULT LANDED  mode=qnx   fault=kill ... restarts=1
   event t=  8.00  CHAOS: inject kill
   event t=  8.01  SUPERVISOR: primary died (signal 9), restarted
-RESULT CRASHED mode=naive fault=kill ... vz=-38.4
+RESULT CRASHED mode=naive fault=kill ... vz=-45.2
   event t=  8.02  primary died (signal 9), nothing restarts it
 ```
-The supervised flight landed; the naive flight crashed at 38 m/s. In the kernel trace the replacement process started **11 ms** after the kill (see Step 8).
+The supervised flight landed; the naive flight crashed (45 m/s in our latest run; the exact speed varies from run to run). In the kernel trace the replacement process started **11 ms** after the kill (see Step 8).
 
 ---
 
@@ -200,6 +200,8 @@ resmgr_attach(dpp, &attr, "/dev/rocket/imu", _FTYPE_ANY, 0, &connect_funcs, &imu
 for (;;) { ctp = dispatch_block(ctp); dispatch_handler(ctp); }
 ```
 A read handler fills a packet and returns it with `SETIOV` / `_RESMGR_NPARTS(1)`; a write handler pulls the data with `resmgr_msgread`, checks the CRC, and returns `EBADMSG` for bad or stale packets. `devctl` carries typed commands (`DCMD_ROCKET_GET_STATE`, `DCMD_ROCKET_RESET`). The client uses only the standard POSIX calls.
+
+**Two QNX hardening lessons from this driver.** (1) Setting `SCHED_FIFO` 40 on the process was not enough: with the default `dispatch_create()` channel a resource-manager thread adopts the *sender's* priority, and `pidin` showed priority 10 (the shell's). We create the channel ourselves with `ChannelCreate(_NTO_CHF_FIXED_PRIORITY | ...)` and pass it to `dispatch_create_channel`; `pidin` then shows `40f`. Measure with `pidin`, do not assume. (2) After `resmgr_attach` the process needs no privileged operation, so it calls `procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_EOL)`, which denies every ability and locks that choice. The selftest and the landing run unchanged afterwards.
 
 ```
 sh /tmp/rm_demo.sh
@@ -355,8 +357,8 @@ What this shows, and what it does not:
 
 1. The `dnan` fault makes the *backup* return `NaN`. Add the same fault for the *primary* (hint: `F_NANCMD` already exists; the primary reads `S->inject`). Which mechanism catches it first, and how fast?
 2. Raise the heartbeat threshold from 50 ms to 200 ms. What happens to hang recovery and to landing success?
-3. Run the resource manager at a real-time priority and measure the read-to-write loop again.
-4. Restrict `chaos` so it cannot send signals to the monitor, using QNX process abilities (`procmgr_ability`). (We have not done this one.)
+3. The resource manager already runs at `SCHED_FIFO` 40 on a fixed-priority channel. Start CPU hogs at priority 10, measure the read-to-write loop (`worst_loop_us`), then build a copy with the default `dispatch_create()` channel and compare. (We did not benchmark that comparison.)
+4. Restrict `chaos` so it cannot send signals to the monitor, using QNX process abilities (`procmgr_ability`). (The resource manager already drops all abilities after attaching; we have not done this for `chaos`.)
 5. Add a third plant (for example a drone altitude hold) by implementing the interface in `src/plant.h` and a new header, then re-run the ablation. Which layers still matter, and what is that plant's safe response?
 
 ## Where to go next
