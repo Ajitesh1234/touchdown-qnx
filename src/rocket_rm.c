@@ -4,7 +4,7 @@
  *     devctl(DCMD_ROCKET_GET_STATE / DCMD_ROCKET_RESET) on either node: counters and ground truth / start a new descent
  * The plant is advanced lazily: every request first steps the physics forward to the current monotonic time at
  * 1 kHz, so no thread or timer is needed. Clients use only open/read/write/devctl, exactly as they would for a real driver.
- * Hardening: runs at a fixed real-time priority (SCHED_FIFO) so CPU hogs at ordinary priority cannot delay a device read, and after it
+ * Hardening (fail closed: if a step below cannot be applied the manager refuses to start): runs at a fixed real-time priority (SCHED_FIFO) so CPU hogs at ordinary priority cannot delay a device read, and after it
  * has attached its path names it permanently gives up every procmgr ability (procmgr_ability + PROCMGR_AOP_LOCK): a bug or a hostile
  * packet can no longer be turned into new privileged operations (spawning, mapping device memory, setting clocks, ...).
  * Build:  build.bat rocket_rm -lm     Educational simulation only. Not flight software. */
@@ -92,23 +92,26 @@ static int parse_text_cmd(const char *buf, double *th, double *gi) {
 /* ---- real-time priority and privilege lock-down ---- */
 #define RM_PRIO 40      /* above ordinary processes (10), below the touchdown sim and monitor (60, 56) */
 
-static void rm_set_priority(void) {
+/* Fail closed: if a hardening step cannot be applied, the resource manager refuses to start instead of serving in a weaker state. */
+static int rm_set_priority(void) {
     struct sched_param sp; memset(&sp, 0, sizeof sp);
     sp.sched_priority = RM_PRIO;
     int rc = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
-    if (rc != 0) printf("rocket_rm: WARNING could not set SCHED_FIFO %d (%s), staying at default priority\n", RM_PRIO, strerror(rc));
-    else printf("rocket_rm: SCHED_FIFO priority %d\n", RM_PRIO);
+    if (rc != 0) { printf("rocket_rm: ERROR could not set SCHED_FIFO %d (%s), refusing to start\n", RM_PRIO, strerror(rc)); return -1; }
+    printf("rocket_rm: SCHED_FIFO priority %d\n", RM_PRIO);
+    return 0;
 }
 
 /* After the path names are attached the process needs no privileged operation at all: it only receives messages and replies.
  * Deny every ability that is not listed (PROCMGR_AID_EOL) and lock the setting so it cannot be re-enabled. */
-static void rm_drop_privileges(void) {
+static int rm_drop_privileges(void) {
 #if defined(PROCMGR_ADN_ROOT) && defined(PROCMGR_AID_EOL) && defined(PROCMGR_AOP_LOCK)
     int rc = procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_EOL);
-    if (rc != EOK) printf("rocket_rm: WARNING procmgr_ability failed (%s), running with full privileges\n", strerror(rc));
-    else printf("rocket_rm: privileges dropped (procmgr_ability, all abilities denied and locked)\n");
+    if (rc != EOK) { printf("rocket_rm: ERROR procmgr_ability failed (%s), refusing to serve with full privileges\n", strerror(rc)); return -1; }
+    printf("rocket_rm: privileges dropped (procmgr_ability, all abilities denied and locked)\n");
+    return 0;
 #else
-    printf("rocket_rm: WARNING procmgr_ability not available in this SDK, running with full privileges\n");
+#error "this SDK has no procmgr_ability / PROCMGR_AOP_LOCK: the resource manager is built to drop privileges and will not compile without it"
 #endif
 }
 
@@ -199,15 +202,15 @@ static dispatch_t *rm_dispatch_create(void) {
 #endif
     int chid = ChannelCreate(fl);
     dispatch_t *d = chid >= 0 ? dispatch_create_channel(chid, DISPATCH_FLAG_NOLOCK) : NULL;
-    if (d) { printf("rocket_rm: fixed-priority channel\n"); return d; }
-    printf("rocket_rm: WARNING fixed-priority channel failed (%s), using the default channel (priority follows the client)\n", strerror(errno));
-    return dispatch_create();
+    if (!d) { printf("rocket_rm: ERROR fixed-priority channel failed (%s), refusing to start\n", strerror(errno)); return NULL; }
+    printf("rocket_rm: fixed-priority channel\n");
+    return d;
 }
 
 int main(void) {
-    rm_set_priority();
+    if (rm_set_priority() != 0) return 1;
     dispatch_t *dpp = rm_dispatch_create();
-    if (!dpp) { perror("dispatch_create"); return 1; }
+    if (!dpp) return 1;
     resmgr_attr_t attr;
     memset(&attr, 0, sizeof attr);
     attr.nparts_max = 1;
@@ -231,7 +234,7 @@ int main(void) {
     dispatch_context_t *ctp = dispatch_context_alloc(dpp);
     if (!ctp) { perror("dispatch_context_alloc"); return 1; }
     printf("rocket_rm: serving %s and %s\n", ROCKET_IMU_PATH, ROCKET_GIMBAL_PATH);
-    rm_drop_privileges();
+    if (rm_drop_privileges() != 0) return 1;
     fflush(stdout);
     for (;;) {
         ctp = dispatch_block(ctp);

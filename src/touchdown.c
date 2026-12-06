@@ -75,7 +75,8 @@ typedef struct { double t; char msg[128]; } event_t;
 typedef struct {
     plant_t plant;                     /* written by sim only */
     volatile int landed;               /* 0 flying, 1 landed, 2 crashed */
-    volatile uint64_t ticks;
+    volatile uint64_t ticks;           /* sim ticks so far (atomic: written by the sim, read by the supervisor) */
+    volatile uint64_t sim_t_us;        /* simulated time in microseconds (atomic): the clock that schedules faults and stamps events */
     volatile double sim_max_jit_us;    /* worst |interval - 1 ms| of the sim loop */
     volatile uint64_t sim_misses;      /* intervals off by more than 500 us */
     volatile int nsamp;                /* samples recorded (every 50 sim ms) */
@@ -111,6 +112,7 @@ static shared_t *S;
 #define SH_LD(x)     __atomic_load_n(&(x), __ATOMIC_SEQ_CST)
 #define SH_ST(x, v)  __atomic_store_n(&(x), (v), __ATOMIC_SEQ_CST)
 #define SH_ADD(x, v) __atomic_fetch_add(&(x), (v), __ATOMIC_SEQ_CST)
+static double sim_time(void) { return (double)SH_LD(S->sim_t_us) * 1e-6; }   /* simulated seconds, read atomically */
 
 static int64_t now_ns(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -122,7 +124,7 @@ static void sleep_until(int64_t t) {
 }
 static void event(const char *fmt, ...) {
     unsigned i = __sync_fetch_and_add(&S->ev_n, 1) % NEVENTS;
-    S->ev[i].t = S->plant.t;
+    S->ev[i].t = sim_time();
     va_list ap; va_start(ap, fmt);
     vsnprintf(S->ev[i].msg, sizeof S->ev[i].msg, fmt, ap);
     va_end(ap);
@@ -185,7 +187,7 @@ static void role_sim(void) {
         if (kind == IPC_TICK) {
             int64_t n = ipc_now_ns();
             int64_t tk0 = n;
-            if (prev && S->ticks > 200) {
+            if (prev && SH_LD(S->ticks) > 200) {
                 double j = fabs((n - prev) / 1000.0 - 1000.0);
                 if (j > S->sim_max_jit_us) S->sim_max_jit_us = j;
                 if (j > 500.0) S->sim_misses++;
@@ -196,9 +198,10 @@ static void role_sim(void) {
             plant_step(&b, cu, 0.001);
             age[0]++; age[1]++;
             S->plant = b; SH_ST(S->active, active); SH_ST(S->safe, safe);     /* telemetry copy */
-            S->ticks++;
-            if (S->ticks % 50 == 0) record_sample(&b, safe ? 2 : active);
-            { double us = (ipc_now_ns() - tk0) / 1000.0; if (S->ticks > 200 && us > S->sim_tick_us) S->sim_tick_us = us; }
+            SH_ST(S->sim_t_us, (uint64_t)(b.t * 1e6 + 0.5));
+            uint64_t tk = SH_ADD(S->ticks, 1) + 1;
+            if (tk % 50 == 0) record_sample(&b, safe ? 2 : active);
+            { double us = (ipc_now_ns() - tk0) / 1000.0; if (tk > 200 && us > S->sim_tick_us) S->sim_tick_us = us; }
             continue;
         }
         rep_t rep; memset(&rep, 0, sizeof rep);
@@ -224,6 +227,7 @@ static void role_sim(void) {
         ipc_server_reply(token, &rep, sizeof rep);
     }
     S->plant = b; SH_ST(S->active, active); SH_ST(S->safe, safe);
+    SH_ST(S->sim_t_us, (uint64_t)(b.t * 1e6 + 0.5));
     record_sample(&b, safe ? 2 : active);
     SH_ST(S->landed, b.landed);
 }
@@ -371,13 +375,13 @@ static void role_monitor(void) {
 
 static void role_chaos(int fault, double at) {
     if (S->f_rt) set_sched(SCHED_RR, 10);   /* faults run at ordinary priority */
-    while (!SH_LD(S->landed) && S->plant.t < at) usleep(10000);
+    while (!SH_LD(S->landed) && sim_time() < at) usleep(10000);
     if (SH_LD(S->landed)) return;
     event("CHAOS: inject %s", fault_name[fault]);
     if (fault == F_KILL) kill(SH_LD(S->pid[R_PRIMARY]), SIGKILL);
     else if (fault == F_DOUBLE) {           /* primary hangs now (monitor fails over); 3 s later the controller then in command is killed */
         SH_ST(S->inject, F_HANG);
-        while (!SH_LD(S->landed) && S->plant.t < at + 3.0) usleep(10000);
+        while (!SH_LD(S->landed) && sim_time() < at + 3.0) usleep(10000);
         if (SH_LD(S->landed)) return;
         int victim = SH_LD(S->active) ? R_BACKUP : R_PRIMARY;
         event("CHAOS: second fault, %s killed", role_name[victim]);
@@ -385,7 +389,7 @@ static void role_chaos(int fault, double at) {
     }
     else if (fault == F_DHANG || fault == F_DNAN || fault == F_DBUG) {   /* the recovery mechanism itself fails: the backup in command goes bad 3 s later */
         SH_ST(S->inject, F_HANG);
-        while (!SH_LD(S->landed) && S->plant.t < at + 3.0) usleep(10000);
+        while (!SH_LD(S->landed) && sim_time() < at + 3.0) usleep(10000);
         if (SH_LD(S->landed)) return;
         int f2 = fault == F_DHANG ? F_HANG : fault == F_DNAN ? F_NANCMD : F_BUG;
         const char *what = fault == F_DHANG ? "hangs" : fault == F_DNAN ? "sends non-finite commands" : "starts sending harmful commands";
@@ -458,8 +462,8 @@ static void run_mission(int mode, int fault, double at) {
                 event("%s died (%s), nothing restarts it", role_name[r], how);
             }
         }
-        if (!quiet && S->ticks / 500 > printed) {
-            printed = S->ticks / 500;
+        if (!quiet && SH_LD(S->ticks) / 500 > printed) {
+            printed = SH_LD(S->ticks) / 500;
             char st[160]; plant_status(&S->plant, st, sizeof st);
             printf("t=%6.1f %s ctl=%s\n", S->plant.t, st,
                    SH_LD(S->safe) ? "SAFE" : SH_LD(S->active) ? "BACKUP" : "primary");
@@ -570,7 +574,7 @@ static void send_run_json(FILE *f) {
                "\"wcet_us\":[%.1f,%.1f],\"loop_us\":[%.1f,%.1f],\"tick_us\":%.1f,\"crc_rejects\":%llu,\"dropouts\":%llu,\"backup_age_ms\":%d,\"samples\":[",
             mode_name[S->mode], fault_name[S->fault], S->at, res, S->plant.t, rj,
             SH_LD(S->restarts), SH_LD(S->safe) ? "safe" : SH_LD(S->active) ? "backup" : "primary", S->sim_max_jit_us,
-            (unsigned long long)S->sim_misses, (unsigned long long)S->ticks, S->wcet_us[0], S->wcet_us[1], S->loop_us[0], S->loop_us[1],
+            (unsigned long long)S->sim_misses, (unsigned long long)SH_LD(S->ticks), S->wcet_us[0], S->wcet_us[1], S->loop_us[0], S->loop_us[1],
             S->sim_tick_us, (unsigned long long)SH_LD(S->crc_rejects), (unsigned long long)SH_LD(S->sensor_dropouts), S->backup_age_ms);
     for (int i = 0; i < S->nsamp; i++) {
         sample_t *p = &S->samp[i];
