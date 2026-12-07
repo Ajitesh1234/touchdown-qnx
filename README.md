@@ -41,7 +41,7 @@ Same code, same fault, same moment (a `kill` of the flight controller 8 s into t
 |---|---|---|
 | Outcome | Soft landing, about 3 m/s | Crash, 45.2 m/s in the latest run (the crash speed varies from run to run; the naive flight never lands) |
 | Recovery | Supervisor restarted the controller about 11 ms after the kill | Nothing restarts it |
-| Sim-loop jitter (max) | 3.5 us, 0 misses | about 4,600 us, 12 to 24 missed deadlines |
+| Sim-loop jitter (max) | 3.5 us, 0 misses | about 4,600 us, 12 to 40 missed deadlines (varies; 40 in the latest run) |
 
 ## One architecture, two simulated plants
 

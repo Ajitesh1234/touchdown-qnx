@@ -56,7 +56,7 @@ Fault injected 8 s into the descent. `qnx` = real-time priorities + safety monit
 
 Second run (independent backup, interval-jitter metric), `scripts/step2.sh`, 11 cases:
 qnx none/kill/segv/hang/leak/hog/bug all LANDED (hang, leak and bug finished on the backup controller); naive none LANDED, naive kill/segv CRASHED (63.2 m/s), naive bug CRASHED (145.6 m/s).
-Sim-loop max interval jitter: qnx 3.3 to 4.2 us with 0 misses; naive about 4.6 ms with 6 to 24 misses per run. Monitor detection: 50 ms for a hang, about 0.7 s for a leak (until the process aborts), 1.5 s for the silent bug.
+Sim-loop max interval jitter: qnx 3.3 to 4.2 us with 0 misses; naive about 4.6 ms with 6 to 40 misses per run (it varies; 40 in the latest run on the final build). Monitor detection: 50 ms for a hang, about 0.7 s for a leak (until the process aborts), 1.5 s for the silent bug.
 
 Host-side controller comparison (`test/ctrl_sweep.c`, 300 random starts, x within 150 m, height 1000 to 1800 m): primary landed 253, backup landed 287.
 
@@ -109,7 +109,7 @@ Naive worst jitter of about 4.6 ms is the same loop without real-time priorities
 Same QNX 8.0 / QEMU `-icount` setup. Controllers now fly on noisy, sometimes missing sensor data through the estimator, and every message is CRC-checked.
 
 - **Matrix (13 cases, `scripts/matrix.sh`):** every QNX case landed (none, kill, segv, hang, leak, hog, bug, corrupt). Naive crashed on kill, segv, bug and corrupt.
-  Naive crash speeds were 38.4 m/s (kill, segv, corrupt) and 145.6 m/s (bug).
+  In that earlier run naive crash speeds were 38.4 m/s (kill, segv, corrupt) and 145.6 m/s (bug); the speed varies from run to run (45.1 m/s for `naive kill 8` on the final build).
 - **Trials (`scripts/trials.sh`):** QNX landed 70 of 70 (10 per fault, 7 faults). Naive crashed 20 of 20 (5 each on kill, segv, bug, corrupt).
 
 | Fault (QNX, 10 trials) | Landed | Recovery ms (min / median / max) |
