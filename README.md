@@ -78,6 +78,9 @@ Limits specific to this plant: it is an **educational simulation, not a medical 
 - **Codelab (tutorial):** [`docs/codelab.md`](docs/codelab.md). Build the control loop step by step on QNX 8.0 in QEMU.
 - **Ablation results:** [`docs/ablation-results.md`](docs/ablation-results.md) and the raw rows in `results/qnx/results.csv` (booster); [`docs/ablation-results-instrument.md`](docs/ablation-results-instrument.md) and `results/qnx-instrument/results.csv` (instrument).
 - **Compound faults (the backup fails too):** [`docs/backup-faults.md`](docs/backup-faults.md).
+- **What is recovered, what stops safely, what is outside the guarantees:** [`docs/failure-coverage.md`](docs/failure-coverage.md).
+- **Reproducing the results (seed, conditions, commands, trial counts, duplicate rows):** [`docs/reproducing.md`](docs/reproducing.md).
+- **Raw QNX run transcript (resource manager, self-test, regression, smoke tests):** [`results/qnx-verification/`](results/qnx-verification/).
 - **Design note for the plant interface:** [`docs/design-plant-interface.md`](docs/design-plant-interface.md).
 - **Timing and trace evidence:** [`docs/timing-results.md`](docs/timing-results.md), [`docs/trace-kill-recovery.md`](docs/trace-kill-recovery.md).
 - **Run it:** "Build and run" below. Tested with QNX SDP 8.0, target x86_64, QEMU 11.1.0.
@@ -100,6 +103,10 @@ Limits specific to this plant: it is an **educational simulation, not a medical 
 | Fixed-priority resource-manager channel (`ChannelCreate(_NTO_CHF_FIXED_PRIORITY ...)` + `dispatch_create_channel`) | `src/rocket_rm.c` `rm_dispatch_create` | The resource manager runs at `SCHED_FIFO` 40 and keeps it while serving a client. With the default `dispatch_create()` channel `pidin` showed priority 10 (the client's); with this channel it shows 40f. |
 
 ## Architecture
+
+![Process architecture as implemented](docs/architecture.png)
+
+The same structure in text:
 
 ```
                       MsgSend GET / SET            +------------------------+

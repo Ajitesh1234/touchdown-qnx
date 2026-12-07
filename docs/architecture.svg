@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1700 980" width="1700" height="980" font-family="Segoe UI, Helvetica, Arial, sans-serif" xmlns:c2pa="http://c2pa.org/manifest">
+<defs><marker id="a" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker></defs>
+<rect width="1700" height="980" fill="#ffffff"/>
+<text x="40" y="48" font-size="30" font-weight="700" fill="#10223d">Touchdown: how the processes are arranged on QNX 8.0 (as implemented)</text>
+<text x="40" y="76" font-size="16" fill="#4a5a73">One program (src/touchdown.c), two simulated plants (src/plant.h). Priorities are SCHED_FIFO; every role is its own process.</text>
+<rect x="40" y="130" width="300" height="120" rx="10" fill="#fdf0ee" stroke="#a8412f" stroke-width="2"/>
+<text x="54" y="158" font-size="20" font-weight="700" fill="#5a1d12">chaos  (prio 10)</text>
+<text x="54" y="182" font-size="15.5" fill="#33425a">injects: kill, segv, hang, leak, hog,</text>
+<text x="54" y="203" font-size="15.5" fill="#33425a">bug, corrupt; compound: double,</text>
+<text x="54" y="224" font-size="15.5" fill="#33425a">dhang, dnan, dbug</text>
+<rect x="40" y="330" width="300" height="150" rx="10" fill="#eef7ee" stroke="#2f7a3d" stroke-width="2"/>
+<text x="54" y="358" font-size="20" font-weight="700" fill="#14401c">supervisor  (prio 57)</text>
+<text x="54" y="382" font-size="15.5" fill="#33425a">parent process: fork / waitpid</text>
+<text x="54" y="403" font-size="15.5" fill="#33425a">restarts a dead primary, backup</text>
+<text x="54" y="424" font-size="15.5" fill="#33425a">or monitor (about 11 ms after a kill)</text>
+<text x="54" y="445" font-size="15.5" fill="#33425a">clears the fault slots on restart</text>
+<rect x="440" y="130" width="320" height="110" rx="10" fill="#eef3fb" stroke="#2b4a7a" stroke-width="2"/>
+<text x="454" y="158" font-size="20" font-weight="700" fill="#10223d">primary  (prio 52)</text>
+<text x="454" y="182" font-size="15.5" fill="#33425a">controller design A, 100 Hz</text>
+<text x="454" y="203" font-size="15.5" fill="#33425a">own estimator; heartbeat + CRC-sealed</text>
+<text x="454" y="224" font-size="15.5" fill="#33425a">commands</text>
+<rect x="440" y="270" width="320" height="110" rx="10" fill="#eef3fb" stroke="#2b4a7a" stroke-width="2"/>
+<text x="454" y="298" font-size="20" font-weight="700" fill="#10223d">backup  (prio 53)</text>
+<text x="454" y="322" font-size="15.5" fill="#33425a">controller design B (separate code)</text>
+<text x="454" y="343" font-size="15.5" fill="#33425a">takes command only when the monitor</text>
+<text x="454" y="364" font-size="15.5" fill="#33425a">switches; supervised once in command</text>
+<rect x="440" y="410" width="320" height="130" rx="10" fill="#fff6e6" stroke="#a8741a" stroke-width="2"/>
+<text x="454" y="438" font-size="20" font-weight="700" fill="#4d3408">monitor  (prio 56)</text>
+<text x="454" y="462" font-size="15.5" fill="#33425a">heartbeat age > 50 ms, non-finite</text>
+<text x="454" y="483" font-size="15.5" fill="#33425a">command, state envelope (plant-supplied)</text>
+<text x="454" y="504" font-size="15.5" fill="#33425a">the plant decides the safe response:</text>
+<text x="454" y="525" font-size="15.5" fill="#33425a">switch to backup, or RETRACT</text>
+<rect x="880" y="130" width="360" height="410" rx="10" fill="#e9f0fb" stroke="#1f3f73" stroke-width="2"/>
+<text x="894" y="158" font-size="20" font-weight="700" fill="#10223d">sim  (prio 60)</text>
+<text x="894" y="182" font-size="15.5" fill="#33425a">plant + message server (owns all state)</text>
+<text x="894" y="203" font-size="15.5" fill="#33425a">1 kHz timer pulse on the same channel as</text>
+<text x="894" y="224" font-size="15.5" fill="#33425a">client messages (one MsgReceive loop)</text>
+<text x="894" y="245" font-size="15.5" fill="#33425a">channel: _NTO_CHF_FIXED_PRIORITY</text>
+<text x="894" y="266" font-size="15.5" fill="#33425a"></text>
+<text x="894" y="287" font-size="15.5" fill="#33425a">checks every command: CRC-32, sequence,</text>
+<text x="894" y="308" font-size="15.5" fill="#33425a">drops bad or stale packets</text>
+<text x="894" y="329" font-size="15.5" fill="#33425a"></text>
+<text x="894" y="350" font-size="15.5" fill="#33425a">applies the plant's own safe command</text>
+<text x="894" y="371" font-size="15.5" fill="#33425a">when the monitor requests it</text>
+<text x="894" y="392" font-size="15.5" fill="#33425a"></text>
+<text x="894" y="413" font-size="15.5" fill="#33425a">clients: primary, backup, monitor</text>
+<rect x="1340" y="130" width="320" height="60" rx="10" fill="#f3eefb" stroke="#5a3a8c" stroke-width="2"/>
+<text x="1354" y="158" font-size="20" font-weight="700" fill="#2a1a4d">plant.h interface</text>
+<rect x="1340" y="215" width="320" height="140" rx="10" fill="#f3eefb" stroke="#5a3a8c" stroke-width="2"/>
+<text x="1354" y="243" font-size="20" font-weight="700" fill="#2a1a4d">Plant 1: booster</text>
+<text x="1354" y="267" font-size="15.5" fill="#33425a">src/plant_booster.h</text>
+<text x="1354" y="288" font-size="15.5" fill="#33425a">landing physics + sensor model</text>
+<text x="1354" y="309" font-size="15.5" fill="#33425a">no safe state: only a better</text>
+<text x="1354" y="330" font-size="15.5" fill="#33425a">controller helps</text>
+<rect x="1340" y="385" width="320" height="155" rx="10" fill="#f3eefb" stroke="#5a3a8c" stroke-width="2"/>
+<text x="1354" y="413" font-size="20" font-weight="700" fill="#2a1a4d">Plant 2: instrument</text>
+<text x="1354" y="437" font-size="15.5" fill="#33425a">src/instrument.h</text>
+<text x="1354" y="458" font-size="15.5" fill="#33425a">tip entering viscoelastic tissue</text>
+<text x="1354" y="479" font-size="15.5" fill="#33425a">safe response: RETRACT</text>
+<text x="1354" y="500" font-size="15.5" fill="#33425a">(HOLD implemented, never selected)</text>
+<line x1="760" y1="185" x2="880" y2="185" stroke="#2b4a7a" stroke-width="2.4" marker-end="url(#a)"/>
+<text x="820" y="172" font-size="14.5" fill="#2b4a7a" text-anchor="middle">GET / SET</text>
+<line x1="760" y1="325" x2="880" y2="325" stroke="#2b4a7a" stroke-width="2.4" marker-end="url(#a)"/>
+<text x="820" y="312" font-size="14.5" fill="#2b4a7a" text-anchor="middle">GET / SET</text>
+<line x1="760" y1="475" x2="880" y2="475" stroke="#2b4a7a" stroke-width="2.4" marker-end="url(#a)"/>
+<text x="820" y="462" font-size="14.5" fill="#2b4a7a" text-anchor="middle">MON</text>
+<line x1="1240" y1="185" x2="1340" y2="185" stroke="#2b4a7a" stroke-width="2.4" marker-end="url(#a)"/>
+<text x="1290" y="172" font-size="14.5" fill="#2b4a7a" text-anchor="middle">plant_step()</text>
+<line x1="1240" y1="300" x2="1340" y2="285" stroke="#2b4a7a" stroke-width="2.4" marker-end="url(#a)"/>
+<line x1="1240" y1="440" x2="1340" y2="450" stroke="#2b4a7a" stroke-width="2.4" marker-end="url(#a)"/>
+<line x1="340" y1="380" x2="440" y2="185" stroke="#2f7a3d" stroke-width="2.4" stroke-dasharray="7 6" marker-end="url(#a)"/>
+<line x1="340" y1="390" x2="440" y2="325" stroke="#2f7a3d" stroke-width="2.4" stroke-dasharray="7 6" marker-end="url(#a)"/>
+<line x1="340" y1="420" x2="440" y2="470" stroke="#2f7a3d" stroke-width="2.4" stroke-dasharray="7 6" marker-end="url(#a)"/>
+<text x="372" y="436" font-size="14.5" fill="#2f7a3d" text-anchor="middle">restart</text>
+<line x1="340" y1="190" x2="440" y2="170" stroke="#a8412f" stroke-width="2.4" stroke-dasharray="7 6" marker-end="url(#a)"/>
+<text x="390" y="150" font-size="14.5" fill="#a8412f" text-anchor="middle">fault slot</text>
+<line x1="340" y1="215" x2="440" y2="300" stroke="#a8412f" stroke-width="2.4" stroke-dasharray="7 6" marker-end="url(#a)"/>
+<rect x="40" y="600" width="1620" height="110" rx="10" fill="#f4f4f4" stroke="#666" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="56" y="632" font-size="20" font-weight="700" fill="#222">POSIX shared memory (shared_t)</text>
+<text x="56" y="660" font-size="15.5" fill="#333">Atomic accesses: landed, active, safe, the two fault slots, process ids, restart count, tick counter, simulated clock, reject and dropout counters.</text>
+<text x="56" y="684" font-size="15.5" fill="#333">Plain volatile, single writer, no locks: whole-plant telemetry copy, worst-case timing maxima, event text. Not claimed race-free. The control path itself is message passing.</text>
+<line x1="1060" y1="540" x2="1060" y2="600" stroke="#666" stroke-width="2.4" stroke-dasharray="7 6" marker-end="url(#a)"/>
+<text x="1110" y="578" font-size="14.5" fill="#666" text-anchor="middle">telemetry</text>
+<rect x="40" y="760" width="520" height="150" rx="10" fill="#f7f7f7" stroke="#666" stroke-width="2"/>
+<text x="54" y="788" font-size="20" font-weight="700" fill="#222">touchdown serve  ->  dashboard</text>
+<text x="54" y="812" font-size="15.5" fill="#33425a">small HTTP server runs a mission on request</text>
+<text x="54" y="833" font-size="15.5" fill="#33425a">and returns the recorded flight as JSON;</text>
+<text x="54" y="854" font-size="15.5" fill="#33425a">the dashboard replays recorded QNX flights</text>
+<rect x="620" y="760" width="540" height="150" rx="10" fill="#eef3fb" stroke="#2b4a7a" stroke-width="2"/>
+<text x="634" y="788" font-size="20" font-weight="700" fill="#10223d">rocket_rm  (separate demo, prio 40)</text>
+<text x="634" y="812" font-size="15.5" fill="#33425a">resource manager: /dev/rocket/imu, /dev/rocket/gimbal</text>
+<text x="634" y="833" font-size="15.5" fill="#33425a">fixed-priority channel, all abilities dropped with</text>
+<text x="634" y="854" font-size="15.5" fill="#33425a">procmgr_ability; rejects NaN, out-of-range, stale input</text>
+<rect x="1220" y="760" width="440" height="150" rx="10" fill="#fdf0ee" stroke="#a8412f" stroke-width="2"/>
+<text x="1234" y="788" font-size="20" font-weight="700" fill="#5a1d12">Not covered by the architecture</text>
+<text x="1234" y="812" font-size="15.5" fill="#33425a">the supervisor itself (single point of failure)</text>
+<text x="1234" y="833" font-size="15.5" fill="#33425a">the sim / plant (it stands for the vehicle)</text>
+<text x="1234" y="854" font-size="15.5" fill="#33425a">three or more simultaneous faults</text>
+<text x="1234" y="875" font-size="15.5" fill="#33425a">a silent harmful backup on the booster (dbug)</text>
+<text x="40" y="950" font-size="14" fill="#4a5a73">Educational simulation. Not a medical device, not flight software. Timings are QEMU virtual-clock values.</text>
+<metadata><c2pa:manifest>AAAWgmp1bWIAAAAeanVtZGMycGEAEQAQgAAAqgA4m3EDYzJwYQAAABZcanVtYgAAAEdqdW1kYzJtYQARABCAAACqADibcQN1cm46YzJwYTo0ZjZlZTlhMi03MTRkLTQ0NzctYTdiMC01ZWQyODUxMzIyNmMAAAADl2p1bWIAAAApanVtZGMyYXMAEQAQgAAAqgA4m3EDYzJwYS5hc3NlcnRpb25zAAAAALxqdW1iAAAARGp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuaW5ncmVkaWVudC52MwAAAAAYYzJzaDkRW2v+5BBLc00rj8ClQoYAAABwY2JvcqNpZGM6Zm9ybWF0bWltYWdlL3N2Zyt4bWxqaW5zdGFuY2VJRHgseG1wOmlpZDoxNGZiMmRlMi04MDViLTRhNTMtODUwMC1kZjE3N2YzZWFmYzRscmVsYXRpb25zaGlwaHBhcmVudE9mAAAB4mp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNoJ+FEstZoPLes/EQdcmXSuAAAAZljYm9yomdhY3Rpb25zgqJmYWN0aW9ua2MycGEub3BlbmVkanBhcmFtZXRlcnOha2luZ3JlZGllbnRzgaJjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFggCOYdVHAa1ixbv6NdfE4WXQ8CwNwqiViN3g9nMm1DN8mkZmFjdGlvbngdY29tLmFudGhyb3BpYy5jbGF1ZGUucHJvdmlkZWRqcGFyYW1ldGVyc6F4H2NvbS5hbnRocm9waWMub3JpZ2luLWNvbmZpZGVuY2VndW5rbm93bmtkZXNjcmlwdGlvbnhmQ2xhdWRlIHByb3ZpZGVkIHRoaXMgZmlsZSBhdCB0aGUgcmVxdWVzdCBvZiBhIHVzZXIgYW5kIG1heSBoYXZlIGNyZWF0ZWQgb3IgbW9kaWZpZWQgdGhlIGZpbGUgY29udGVudHMubXNvZnR3YXJlQWdlbnShZG5hbWVmQ2xhdWRlcmFsbEFjdGlvbnNJbmNsdWRlZPUAAADIanVtYgAAAEBqdW1kY2JvcgARABCAAACqADibcRNjMnBhLmhhc2guZGF0YQAAAAAYYzJzaPqyhvbmN+50qKLKUKb7ZzIAAACAY2JvcqVjYWxnZnNoYTI1NmNwYWRMAAAAAAAAAAAAAAAAZGhhc2hYIBBcSxaevZYIo6RTBnTkV+xS96cbJ9pUyTUUPM1RRpDKZG5hbWVuanVtYmYgbWFuaWZlc3RqZXhjbHVzaW9uc4GiZXN0YXJ0GSi3Zmxlbmd0aBkeBAAAAj5qdW1iAAAAJ2p1bWRjMmNsABEAEIAAAKoAOJtxA2MycGEuY2xhaW0udjIAAAACD2Nib3KlY2FsZ2ZzaGEyNTZpc2lnbmF0dXJleE1zZWxmI2p1bWJmPS9jMnBhL3VybjpjMnBhOjRmNmVlOWEyLTcxNGQtNDQ3Ny1hN2IwLTVlZDI4NTEzMjI2Yy9jMnBhLnNpZ25hdHVyZWppbnN0YW5jZUlEeCx4bXA6aWlkOjU5NmZkNWRkLWZiOTAtNDdhMC04YjFiLTg0MGQ4ZDdiODU2MHJjcmVhdGVkX2Fzc2VydGlvbnODomN1cmx4LXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaW5ncmVkaWVudC52M2RoYXNoWCAI5h1UcBrWLFu/o118ThZdDwLA3CqJWI3eD2cybUM3yaJjdXJseCpzZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmFjdGlvbnMudjJkaGFzaFgghYaxMrjfGw2rE5DT/z6I9R/TV+zIVjHDltN1DjoVg7eiY3VybHgpc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5oYXNoLmRhdGFkaGFzaFgg+NPA63sJXsaf38Zrfl3W3bPZ+DMhRlMZHmZxbC2WQXB0Y2xhaW1fZ2VuZXJhdG9yX2luZm+jZG5hbWVvQW50aHJvcGljIEZpbGVzZ3ZlcnNpb25lMS4wLjBrc3BlY1ZlcnNpb25lMi40LjAAABA4anVtYgAAAChqdW1kYzJjcwARABCAAACqADibcQNjMnBhLnNpZ25hdHVyZQAAABAIY2JvctKEWQISogEmGCFZAgowggIGMIIBjaADAgECAhRA5aAK7sI50L64g/oGQgU9Z1UTADAKBggqhkjOPQQDAzBJMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEuMCwGA1UEAxMlQW50aHJvcGljIENvbnRlbnQgQ3JlZGVudGlhbHMgUm9vdCBDQTAeFw0yNjA4MDcxODQzNTZaFw0yODA4MDYxOTQzNTZaMEQxFzAVBgNVBAoTDkFudGhyb3BpYywgUEJDMSkwJwYDVQQDEyBBbnRocm9waWMgQ2xhdWRlIENvbnRlbnQgU2lnbmluZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJh6CmvLUBgFFNU0vUKlOVtE6djd17L5SuwX0LemFisBM3dkd/3cyjxFA3Qo5S46fX0/ihY0VZ7mfb9KF703t5OjWDBWMA4GA1UdDwEB/wQEAwIHgDAVBgNVHSUEDjAMBgorBgEEAYPoXgIBMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUzlHiBIFOZFsj+OPEz5o+nMHXXMIwCgYIKoZIzj0EAwMDZwAwZAIwMXMdFJ4BetLLVY7ORuE9noqbbAZOZn/aArXyTwFAZfKrPzxF2vPoJNf1+UCdg1XGAjBwX1zd9WGqYkqmL5SFqw1QySjr1zJfpJM9+1rdDwSPLMOPOjKuiXjoU/pUUeG9RwmhY3BhZFkNngAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPZYQHZAsFN4Y8s2NMYz0MAhcdAoKxq3K7LJJZXngyLSj4VrpAyDjm/KW61aikrURh/R/d93lXyvCMwvkmUeUA1Lsxk=</c2pa:manifest></metadata></svg>

@@ -1,0 +1,164 @@
+# sh /tmp/rm_demo.sh
+=== RESOURCE MANAGER DEMO BEGIN ===
+QNX noname 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+rocket_rm: SCHED_FIFO priority 40
+rocket_rm: fixed-priority channel
+rocket_rm: serving /dev/rocket/imu and /dev/rocket/gimbal
+rocket_rm: privileges dropped (procmgr_ability, all abilities denied and locked)
+--- device nodes
+total 0
+c-w--w--w-  1 root root 0,   1 2026-12-05 23:29 gimbal
+cr--r--r--  1 root root 0,   1 2026-12-05 23:29 imu
+--- process
+     pid tid name                         prio STATE          Blocked
+  704530   1 tmp/rocket_rm                 40f RECEIVE        1
+--- self test (read, good write, corrupt write, stale write, text write, devctl)
+read imu           : ok, CRC good (seq 1, valid 1, z=1500.2 m, vz=-80.2 m/s)
+write good packet  : accepted
+write corrupt pkt  : rejected, as it should be (errno 77 Bad message)
+write stale seq    : rejected, as it should be
+write text command : accepted
+write NaN throttle  : rejected, as it should be
+write NaN gimbal    : rejected, as it should be
+write inf throttle  : rejected, as it should be
+write throttle 1.5  : rejected, as it should be
+write throttle -0.2 : rejected, as it should be
+write gimbal 0.3    : rejected, as it should be
+write stale ts 1 s  : rejected, as it should be
+write future ts 1 s : rejected, as it should be
+write ts INT64_MIN  : rejected, as it should be
+write ts INT64_MAX  : rejected, as it should be
+text "nan 0       ": rejected, as it should be
+text "0.5 inf     ": rejected, as it should be
+text "2.0 0.0     ": rejected, as it should be
+text "0.5 0.0 junk": rejected, as it should be
+text "0.5         ": rejected, as it should be
+text "abc def     ": rejected, as it should be
+text "0.5 0.9     ": rejected, as it should be
+write good seq 3   : accepted (the rejects above did not consume it)
+devctl bad reset 0 : rejected, as it should be
+devctl bad reset 1 : rejected, as it should be
+devctl bad reset 2 : rejected, as it should be
+devctl bad reset 3 : rejected, as it should be
+devctl bad reset 4 : rejected, as it should be
+devctl state       : imu_reads=1 gimbal_writes=3 crc_rejects=1 stale_rejects=5 range_rejects=10
+plant state finite : yes, nothing leaked into the physics
+SELFTEST PASSED
+--- shell access: write a text command, then try to read the write-only node
+echo > /dev/rocket/gimbal: ok
+(reading the write-only node is refused, as expected)
+--- full landing flown through the device files
+t=   0.0 z= 1499.2 vz= -80.1 thr=0.00
+t=   5.0 z=  989.8 vz=-108.6 thr=0.65
+t=  10.0 z=  520.4 vz= -79.1 thr=0.63
+t=  15.0 z=  199.0 vz= -49.4 thr=0.63
+t=  20.0 z=   27.1 vz= -19.2 thr=0.62
+RESULT LANDED via /dev/rocket/*  t=22.38 vz=-2.98 vx=-1.85 x=8.5 imu_reads=2251 gimbal_writes=2251 crc_rejects=0 dropouts_seen=21 bad_reads=0 worst_loop_us=78
+=== RESOURCE MANAGER DEMO END ===
+# sh /tmp/regression.sh
+experiment: 10 trials per cell, modes: rt_backup qnx
+QNX noname 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+SUMMARY mode=rt_backup fault=none noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 worst_jitter_us=4.0 worst_wcet_us=0.7 worst_loop_us=85.9
+SUMMARY mode=rt_backup fault=kill noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 recovery_ms(min/median/max)=51/56/59 worst_jitter_us=3.5 worst_wcet_us=0.7 worst_loop_us=85.9
+SUMMARY mode=rt_backup fault=hang noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 recovery_ms(min/median/max)=52/57/59 worst_jitter_us=3.8 worst_wcet_us=0.7 worst_loop_us=85.9
+SUMMARY mode=rt_backup fault=bug noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 recovery_ms(min/median/max)=1025/1592/1789 worst_jitter_us=4.0 worst_wcet_us=0.7 worst_loop_us=85.9
+SUMMARY mode=rt_backup fault=corrupt noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 recovery_ms(min/median/max)=51/57/59 worst_jitter_us=3.9 worst_wcet_us=0.7 worst_loop_us=90.5
+SUMMARY mode=rt_backup fault=double noise=1.0 dropout=0.01 trials=10 landed=0 crashed=10 other=0 recovery_ms(min/median/max)=51/58/59 worst_jitter_us=3.4 worst_wcet_us=0.7 worst_loop_us=85.9
+SUMMARY mode=qnx fault=none noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 worst_jitter_us=4.4 worst_wcet_us=0.7 worst_loop_us=85.9
+SUMMARY mode=qnx fault=kill noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 recovery_ms(min/median/max)=7/11/11 worst_jitter_us=3.8 worst_wcet_us=0.7 worst_loop_us=85.9
+SUMMARY mode=qnx fault=hang noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 recovery_ms(min/median/max)=52/57/59 worst_jitter_us=3.8 worst_wcet_us=0.7 worst_loop_us=85.9
+SUMMARY mode=qnx fault=bug noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 recovery_ms(min/median/max)=1024/1592/1789 worst_jitter_us=3.8 worst_wcet_us=0.7 worst_loop_us=85.9
+SUMMARY mode=qnx fault=corrupt noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 recovery_ms(min/median/max)=53/58/60 worst_jitter_us=3.9 worst_wcet_us=0.7 worst_loop_us=90.5
+SUMMARY mode=qnx fault=double noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 recovery_ms(min/median/max)=52/57/59 worst_jitter_us=3.9 worst_wcet_us=0.7 worst_loop_us=85.9
+done. rows: 121   file: /tmp/reg_booster.csv
+experiment: 10 trials per cell, modes: rt_backup qnx
+QNX noname 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+SUMMARY mode=rt_backup fault=none noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 worst_jitter_us=3.4 worst_wcet_us=0.4 worst_loop_us=69.7
+SUMMARY mode=rt_backup fault=kill noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 recovery_ms(min/median/max)=51/58/60 worst_jitter_us=3.4 worst_wcet_us=0.4 worst_loop_us=67.3
+SUMMARY mode=rt_backup fault=hang noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 recovery_ms(min/median/max)=51/58/60 worst_jitter_us=4.2 worst_wcet_us=0.4 worst_loop_us=69.7
+SUMMARY mode=rt_backup fault=bug noise=1.0 dropout=0.01 trials=10 landed=0 crashed=0 other=10 recovery_ms(min/median/max)=427/689/1144 worst_jitter_us=4.3 worst_wcet_us=0.4 worst_loop_us=69.7
+SUMMARY mode=rt_backup fault=corrupt noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 recovery_ms(min/median/max)=51/57/60 worst_jitter_us=3.4 worst_wcet_us=0.4 worst_loop_us=74.2
+SUMMARY mode=rt_backup fault=double noise=1.0 dropout=0.01 trials=10 landed=1 crashed=0 other=9 recovery_ms(min/median/max)=51/57/60 worst_jitter_us=4.2 worst_wcet_us=0.4 worst_loop_us=69.6
+SUMMARY mode=qnx fault=none noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 worst_jitter_us=3.3 worst_wcet_us=0.4 worst_loop_us=69.6
+SUMMARY mode=qnx fault=kill noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 recovery_ms(min/median/max)=10/11/11 worst_jitter_us=4.7 worst_wcet_us=0.4 worst_loop_us=69.7
+SUMMARY mode=qnx fault=hang noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 recovery_ms(min/median/max)=51/57/60 worst_jitter_us=4.2 worst_wcet_us=0.4 worst_loop_us=69.6
+SUMMARY mode=qnx fault=bug noise=1.0 dropout=0.01 trials=10 landed=0 crashed=0 other=10 recovery_ms(min/median/max)=427/687/1141 worst_jitter_us=4.1 worst_wcet_us=0.4 worst_loop_us=69.6
+SUMMARY mode=qnx fault=corrupt noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 recovery_ms(min/median/max)=51/57/60 worst_jitter_us=3.5 worst_wcet_us=0.4 worst_loop_us=74.2
+SUMMARY mode=qnx fault=double noise=1.0 dropout=0.01 trials=10 landed=10 crashed=0 other=0 recovery_ms(min/median/max)=51/57/60 worst_jitter_us=4.3 worst_wcet_us=0.4 worst_loop_us=69.7
+done. rows: 121   file: /tmp/reg_instrument.csv
+# /tmp/touchdown qnx kill 8
+touchdown: mode=QNX (RT priorities, backup, monitor, supervisor) fault=kill at=8.0s
+t=   0.5 z= 1458.3 x= 120.0 vz= -85.0 vx=  0.0 th= 0.000 thr=0.00 fuel= 3000 ctl=primary
+t=   1.0 z= 1415.0 x= 120.0 vz= -89.8 vx=  0.0 th= 0.000 thr=0.00 fuel= 3000 ctl=primary
+t=   1.5 z= 1368.3 x= 120.0 vz= -94.8 vx=  0.0 th= 0.000 thr=0.00 fuel= 3000 ctl=primary
+t=   2.0 z= 1320.2 x= 120.0 vz= -99.6 vx=  0.0 th= 0.000 thr=0.00 fuel= 3000 ctl=primary
+t=   2.5 z= 1268.5 x= 120.0 vz=-104.6 vx=  0.0 th= 0.000 thr=0.00 fuel= 3000 ctl=primary
+t=   3.0 z= 1215.5 x= 120.0 vz=-109.5 vx=  0.0 th= 0.000 thr=0.00 fuel= 3000 ctl=primary
+t=   3.5 z= 1158.9 x= 120.0 vz=-114.3 vx= -0.0 th=-0.000 thr=0.10 fuel= 2999 ctl=primary
+t=   4.0 z= 1102.1 x= 120.0 vz=-114.2 vx= -0.0 th=-0.021 thr=0.59 fuel= 2958 ctl=primary
+t=   4.5 z= 1044.9 x= 119.9 vz=-111.5 vx= -0.4 th=-0.062 thr=0.64 fuel= 2894 ctl=primary
+t=   5.0 z=  990.4 x= 119.6 vz=-108.6 vx= -1.0 th=-0.091 thr=0.66 fuel= 2830 ctl=primary
+t=   5.5 z=  937.4 x= 118.9 vz=-105.7 vx= -1.8 th=-0.110 thr=0.66 fuel= 2765 ctl=primary
+t=   6.0 z=  884.6 x= 117.8 vz=-102.8 vx= -2.7 th=-0.124 thr=0.65 fuel= 2700 ctl=primary
+t=   6.5 z=  834.5 x= 116.2 vz= -99.8 vx= -3.7 th=-0.134 thr=0.65 fuel= 2635 ctl=primary
+t=   7.0 z=  784.7 x= 114.1 vz= -96.9 vx= -4.8 th=-0.141 thr=0.65 fuel= 2569 ctl=primary
+t=   7.5 z=  737.5 x= 111.4 vz= -93.9 vx= -5.9 th=-0.147 thr=0.64 fuel= 2505 ctl=primary
+t=   8.0 z=  690.7 x= 108.1 vz= -91.0 vx= -7.1 th=-0.150 thr=0.65 fuel= 2439 ctl=primary
+t=   8.5 z=  646.4 x= 104.3 vz= -88.0 vx= -8.3 th=-0.153 thr=0.65 fuel= 2375 ctl=primary
+t=   9.0 z=  602.7 x=  99.8 vz= -85.0 vx= -9.5 th=-0.154 thr=0.65 fuel= 2310 ctl=primary
+t=   9.5 z=  561.3 x=  94.7 vz= -82.1 vx=-10.7 th=-0.150 thr=0.65 fuel= 2246 ctl=primary
+t=  10.0 z=  520.5 x=  89.0 vz= -79.1 vx=-11.9 th=-0.126 thr=0.66 fuel= 2181 ctl=primary
+t=  10.5 z=  482.1 x=  82.9 vz= -76.2 vx=-12.7 th=-0.090 thr=0.62 fuel= 2118 ctl=primary
+t=  11.0 z=  445.1 x=  76.5 vz= -73.2 vx=-13.3 th=-0.050 thr=0.64 fuel= 2056 ctl=primary
+t=  11.5 z=  408.8 x=  69.7 vz= -70.2 vx=-13.5 th= 0.000 thr=0.62 fuel= 1992 ctl=primary
+t=  12.0 z=  374.7 x=  63.1 vz= -67.3 vx=-13.3 th= 0.042 thr=0.64 fuel= 1930 ctl=primary
+t=  12.5 z=  341.4 x=  56.4 vz= -64.3 vx=-12.8 th= 0.072 thr=0.62 fuel= 1866 ctl=primary
+t=  13.0 z=  310.3 x=  50.2 vz= -61.4 vx=-12.2 th= 0.091 thr=0.63 fuel= 1804 ctl=primary
+t=  13.5 z=  280.0 x=  44.3 vz= -58.4 vx=-11.4 th= 0.106 thr=0.64 fuel= 1740 ctl=primary
+t=  14.0 z=  251.8 x=  38.8 vz= -55.4 vx=-10.5 th= 0.115 thr=0.64 fuel= 1678 ctl=primary
+t=  14.5 z=  224.5 x=  33.8 vz= -52.4 vx= -9.6 th= 0.121 thr=0.62 fuel= 1615 ctl=primary
+t=  15.0 z=  199.3 x=  29.3 vz= -49.4 vx= -8.6 th= 0.126 thr=0.63 fuel= 1553 ctl=primary
+t=  15.5 z=  175.1 x=  25.2 vz= -46.5 vx= -7.6 th= 0.129 thr=0.63 fuel= 1490 ctl=primary
+t=  16.0 z=  152.8 x=  21.7 vz= -43.5 vx= -6.6 th= 0.131 thr=0.62 fuel= 1429 ctl=primary
+t=  16.5 z=  132.0 x=  18.7 vz= -40.5 vx= -5.5 th= 0.133 thr=0.64 fuel= 1367 ctl=primary
+t=  17.0 z=  112.3 x=  16.1 vz= -37.5 vx= -4.4 th= 0.132 thr=0.62 fuel= 1304 ctl=primary
+t=  17.5 z=   94.5 x=  14.2 vz= -34.5 vx= -3.4 th= 0.122 thr=0.63 fuel= 1243 ctl=primary
+t=  18.0 z=   77.8 x=  12.7 vz= -31.4 vx= -2.5 th= 0.101 thr=0.63 fuel= 1180 ctl=primary
+t=  18.5 z=   63.0 x=  11.6 vz= -28.4 vx= -1.8 th= 0.075 thr=0.63 fuel= 1119 ctl=primary
+t=  19.0 z=   49.4 x=  10.8 vz= -25.3 vx= -1.3 th= 0.048 thr=0.61 fuel= 1057 ctl=primary
+t=  19.5 z=   37.6 x=  10.3 vz= -22.3 vx= -1.1 th= 0.023 thr=0.61 fuel=  996 ctl=primary
+t=  20.0 z=   27.2 x=   9.8 vz= -19.1 vx= -1.0 th= 0.003 thr=0.63 fuel=  935 ctl=primary
+t=  20.5 z=   18.5 x=   9.3 vz= -16.0 vx= -1.0 th=-0.012 thr=0.62 fuel=  874 ctl=primary
+t=  21.0 z=   11.2 x=   8.7 vz= -12.8 vx= -1.1 th=-0.019 thr=0.61 fuel=  811 ctl=primary
+t=  21.5 z=    5.6 x=   8.1 vz=  -9.5 vx= -1.3 th=-0.021 thr=0.61 fuel=  750 ctl=primary
+t=  22.0 z=    1.7 x=   7.5 vz=  -6.1 vx= -1.5 th=-0.018 thr=0.65 fuel=  687 ctl=primary
+RESULT LANDED mode=qnx fault=kill t=22.37 vz=-3.05 vx=-1.55 x=6.9 ctl=primary restarts=1 sim_max_jitter_us=3.8 sim_misses=0 wcet_us=0.7/0.7 loop_us=83.5/83.5 sim_tick_us=0.8 crc_rejects=0 dropouts=113 backup_age_ms=0
+  event t=  8.01  CHAOS: inject kill
+  event t=  8.02  SUPERVISOR: primary died (signal 9), restarted
+# /tmp/touchdown_inst qnx hang 5
+touchdown: mode=QNX (RT priorities, backup, monitor, supervisor) fault=hang at=5.0s
+t=   0.5 tip=  2.52 surf= 24.0 v=  6.00 F= 0.00 pen= 0.00 ctl=primary
+t=   1.0 tip=  5.49 surf= 24.0 v=  6.00 F= 0.00 pen= 0.00 ctl=primary
+t=   1.5 tip=  8.53 surf= 24.0 v=  6.00 F= 0.00 pen= 0.00 ctl=primary
+t=   2.0 tip= 11.50 surf= 24.0 v=  6.00 F= 0.00 pen= 0.00 ctl=primary
+t=   2.5 tip= 14.54 surf= 24.0 v=  6.00 F= 0.00 pen= 0.00 ctl=primary
+t=   3.0 tip= 17.51 surf= 24.0 v=  6.00 F= 0.00 pen= 0.00 ctl=primary
+t=   3.5 tip= 20.54 surf= 24.0 v=  6.00 F= 0.00 pen= 0.00 ctl=primary
+t=   4.0 tip= 23.45 surf= 24.0 v=  5.25 F= 0.00 pen= 0.00 ctl=primary
+t=   4.5 tip= 25.16 surf= 24.0 v=  2.00 F= 0.38 pen= 1.16 ctl=primary
+t=   5.0 tip= 26.15 surf= 24.0 v=  2.00 F= 0.62 pen= 2.15 ctl=primary
+t=   5.5 tip= 26.77 surf= 24.0 v=  1.08 F= 0.72 pen= 2.77 ctl=BACKUP
+t=   6.0 tip= 27.31 surf= 24.0 v=  1.05 F= 0.85 pen= 3.31 ctl=BACKUP
+t=   6.5 tip= 27.80 surf= 24.0 v=  1.01 F= 0.96 pen= 3.80 ctl=BACKUP
+t=   7.0 tip= 28.27 surf= 24.0 v=  0.82 F= 1.06 pen= 4.27 ctl=BACKUP
+t=   7.5 tip= 28.64 surf= 24.0 v=  0.68 F= 1.15 pen= 4.64 ctl=BACKUP
+t=   8.0 tip= 28.96 surf= 24.0 v=  0.56 F= 1.22 pen= 4.96 ctl=BACKUP
+t=   8.5 tip= 29.23 surf= 24.0 v=  0.46 F= 1.28 pen= 5.23 ctl=BACKUP
+t=   9.0 tip= 29.43 surf= 24.0 v=  0.33 F= 1.32 pen= 5.43 ctl=BACKUP
+t=   9.5 tip= 29.58 surf= 24.0 v=  0.23 F= 1.35 pen= 5.58 ctl=BACKUP
+t=  10.0 tip= 29.69 surf= 24.0 v=  0.18 F= 1.37 pen= 5.69 ctl=BACKUP
+RESULT COMPLETED mode=qnx fault=hang t=10.38 tip=29.75 pen_max=5.75 peak_force=1.39 ctl=backup restarts=1 sim_max_jitter_us=3.4 sim_misses=0 wcet_us=0.3/0.4 loop_us=67.2/67.3 sim_tick_us=2.9 crc_rejects=0 dropouts=55 backup_age_ms=10
+  event t=  5.00  CHAOS: inject hang
+  event t=  5.06  MONITOR: primary heartbeat lost (>50 ms) -> switched to backup, killing primary
+  event t=  5.07  SUPERVISOR: primary died (signal 9), restarted
+#
