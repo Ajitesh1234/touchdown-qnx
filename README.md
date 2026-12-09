@@ -39,9 +39,9 @@ Same code, same fault, same moment (a `kill` of the flight controller 8 s into t
 
 | | Full architecture | Naive |
 |---|---|---|
-| Outcome | Soft landing, about 3 m/s | Crash, 45.2 m/s in the latest run (the crash speed varies from run to run; the naive flight never lands) |
+| Outcome | Soft landing, about 3 m/s | Crash, 45.2 m/s in one recorded run (the crash speed varies from run to run; the naive flight never lands) |
 | Recovery | Supervisor restarted the controller about 11 ms after the kill | Nothing restarts it |
-| Sim-loop jitter (max) | 3.5 us, 0 misses | about 4,600 us, 12 to 40 missed deadlines (varies; 40 in the latest run) |
+| Sim-loop jitter (max) | 3.5 us, 0 misses | about 4,600 us, 12 to 40 missed deadlines (varies from run to run) |
 
 ## One architecture, two simulated plants
 
@@ -153,7 +153,7 @@ Tested with: **QNX Software Development Platform 8.0** on Windows, target `x86_6
 3. At the VM `#` prompt run `sync`, then quit that VM with Ctrl+A then X (never by closing the window), then boot with the virtual clock: `vm.bat icount`
 4. In the VM, run one of:
    - `/tmp/touchdown serve 8080 /tmp/index.html` then open `http://localhost:8080`, choose a fault, press **Run A/B**.
-   - `sh /tmp/matrix.sh`: 11 fault cases, compact report.
+   - `sh /tmp/matrix.sh`: 13 fault cases, compact report.
    - `sh /tmp/trials.sh`: repeat trials with recovery latency.
    - `sh /tmp/experiment.sh 10`: the ablation study (writes `/tmp/results.csv`; `get_results.bat` copies it out, then `python tools\analyze.py results\qnx\results.csv docs\ablation-results.md`).
      The default `CONDS` in `scripts/experiment.sh` holds the nine single-fault conditions. The published booster study has eleven: add the two double-fault conditions with `CONDS="none:1:0.01 none:3:0.10 kill:1:0.01 hang:1:0.01 bug:1:0.01 corrupt:1:0.01 kill:3:0.10 hang:3:0.10 bug:3:0.10 double:1:0.01 double:3:0.10"`. In `results/qnx/results.csv` the `rt_sup` double-fault cells were run twice (750 rows, 730 unique trial keys); `tools/analyze.py` keeps the first row of each key and states the repeat in the data note at the top of `docs/ablation-results.md`. The repeated rows have the same outcomes; only timing fields and touchdown speed differ. Both copies of every repeated key are kept in `results/qnx/repeated-trial-rows.csv`; `results/qnx/results.csv` itself is unchanged.
